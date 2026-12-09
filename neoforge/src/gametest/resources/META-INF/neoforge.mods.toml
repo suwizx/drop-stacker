@@ -1,0 +1,14 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "drop_stacker_gametest"
+version = "1.0.0"
+displayName = "Drop Stacker Game Tests"
+
+[[dependencies.drop_stacker_gametest]]
+modId = "drop_stacker"
+type = "required"
+versionRange = "*"
+side = "BOTH"
