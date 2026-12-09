@@ -5,6 +5,7 @@ import dev.suwizx.dropstacker.config.LabelMode
 import dev.suwizx.dropstacker.stack.LabelVisibility
 import dev.suwizx.dropstacker.stack.StackEngine
 import net.fabricmc.fabric.api.gametest.v1.GameTest
+import com.mojang.authlib.GameProfile
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.gametest.framework.GameTestHelper
@@ -22,6 +23,7 @@ import net.minecraft.world.entity.UpdateInterval
 import net.minecraft.world.entity.EquipmentSlot
 import net.minecraft.world.entity.Mob
 import net.minecraft.world.entity.item.ItemEntity
+import net.minecraft.world.entity.player.Player
 import net.minecraft.world.item.ItemStack
 import net.minecraft.world.item.Items
 import net.minecraft.world.level.GameType
@@ -252,6 +254,38 @@ class DropStackerGameTests {
         helper.assertTrue(held.count <= held.maxStackSize, "dolphin holds an oversized stack: $held")
         helper.assertTrue(held.count + onGround == 200, "items lost: ${held.count} held + $onGround on ground != 200")
         dolphin.discard()
+        helper.succeed()
+    }
+
+    /**
+     * Code that runs inside a player pickup (an advancement reward function, another mod's
+     * listener) can drop an item of the same kind. That drop must not vanish: it used to join the
+     * pile being collected and was then overwritten when the rest of the pile was put back.
+     */
+    @GameTest
+    fun dropSpawnedDuringPlayerPickupIsKept(helper: GameTestHelper) {
+        var dropped = false
+        val player = object : Player(helper.level, GameProfile(UUID.randomUUID(), "pickup-listener")) {
+            override fun gameMode() = GameType.SURVIVAL
+
+            override fun onItemPickup(entity: ItemEntity) {
+                super.onItemPickup(entity)
+                if (!dropped) {
+                    dropped = true
+                    spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.COBBLESTONE, 10))
+                }
+            }
+        }
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.COBBLESTONE, 100))
+        pile.setNoPickUpDelay()
+
+        pile.playerTouch(player)
+
+        val held = player.inventory.countItem(Items.COBBLESTONE)
+        val onGround = aliveItems(helper).sumOf { it.item.count }
+        helper.assertTrue(dropped, "the pickup listener never ran")
+        helper.assertTrue(held == 64, "one touch should take one stack, got $held")
+        helper.assertTrue(held + onGround == 110, "items lost or duplicated: $held held + $onGround on ground != 110")
         helper.succeed()
     }
 
