@@ -70,6 +70,8 @@ object StackEngine {
     fun isMergeable(entity: ItemEntity, stack: ItemStack): Boolean {
         if (!entity.isAlive || entity.isRemoved) return false
         val access = entity as ItemEntityAccessor
+        // Mid-pickup, the count is the stack shown to the pickup, not the pile (see withVanillaSizedPile).
+        if (access.dropstacker_collecting) return false
         // A deliberately named drop must not be silently consumed by a neighbouring pile.
         if (access.dropstacker_hasForeignName()) return false
         if (access.dropstacker_pickupDelay() == INFINITE_PICKUP_DELAY) return false
