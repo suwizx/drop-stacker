@@ -12,6 +12,8 @@ import net.minecraft.gametest.framework.GameTestHelper
 import net.minecraft.commands.CommandSource
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.FormattedText
+import net.minecraft.network.chat.Style
 import net.minecraft.network.chat.TextColor
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket
@@ -34,6 +36,7 @@ import net.minecraft.world.level.block.entity.HopperBlockEntity
 import net.minecraft.world.level.storage.TagValueInput
 import net.minecraft.world.level.storage.TagValueOutput
 import net.minecraft.world.phys.Vec3
+import java.util.Optional
 import java.util.UUID
 
 /**
@@ -308,7 +311,7 @@ class DropStackerGameTests {
             override fun acceptsFailure() = true
             override fun shouldInformAdmins() = false
         }
-        val source = server.createCommandSourceStack().withSource(capture)
+        val source = server.createCommandSourceStack(helper.level).withSource(capture)
         val gamemaster = source.withPermission(LevelBasedPermissionSet.GAMEMASTER)
         val moderator = source.withPermission(LevelBasedPermissionSet.MODERATOR)
         fun run(command: String) = server.commands.performPrefixedCommand(gamemaster, command)
@@ -418,7 +421,7 @@ class DropStackerGameTests {
     }) {
         val name = pile(helper, 200).customName
         helper.assertTrue(name?.string == "200", "label should be the bare count, got '${name?.string}'")
-        val color = name?.toFlatList()?.firstOrNull { it.string.isNotEmpty() }?.style?.color
+        val color = name?.visitUnbounded(FormattedText.StyledContentConsumer { style, text -> if (text.isNotEmpty()) Optional.of(style) else Optional.empty() }, Style.EMPTY)?.orElse(null)?.color
         helper.assertTrue(color == TextColor.fromLegacyFormat(ChatFormatting.WHITE), "count should be white, got $color")
 
         DropStackerConfig.labelFormat = "&#ff8800{stacks} stacks{timer}"
@@ -582,7 +585,7 @@ class DropStackerGameTests {
         val problems = ProblemReporter.Collector()
         val output = TagValueOutput.createWithContext(problems, helper.level.registryAccess())
         entity.saveWithoutId(output)
-        helper.assertTrue(problems.isEmpty, "save reported problems: ${problems.treeReport}")
+        helper.assertTrue(!problems.hasAnyProblems(), "save reported problems: ${problems.treeReport}")
         return output.buildResult()
     }
 

@@ -1,13 +1,14 @@
 package dev.suwizx.dropstacker.command
 
 import com.mojang.brigadier.CommandDispatcher
-import com.mojang.brigadier.arguments.DoubleArgumentType
-import com.mojang.brigadier.arguments.IntegerArgumentType
 import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.stack.StackEngine
 import net.minecraft.ChatFormatting
+import net.minecraft.commands.CommandPermissionLevels
 import net.minecraft.commands.CommandSourceStack
 import net.minecraft.commands.Commands
+import net.minecraft.commands.arguments.DoubleArgument
+import net.minecraft.commands.arguments.IntegerArgument
 import net.minecraft.network.chat.Component
 
 /**
@@ -18,7 +19,7 @@ object DropStackerCommand {
         dispatcher.register(
             Commands.literal("dropstacker")
                 // LEVEL_GAMEMASTERS is the permission-level-2 check.
-                .requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+                .requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
                 .then(
                     Commands.literal("reload").executes { ctx ->
                         DropStackerConfig.load()
@@ -69,10 +70,10 @@ object DropStackerCommand {
                         .then(
                             Commands.literal("maxStackSize")
                                 .then(
-                                    Commands.argument("value", IntegerArgumentType.integer(1))
+                                    Commands.argument("value", IntegerArgument.integer(1))
                                         .executes { ctx ->
                                             DropStackerConfig.maxStackSize =
-                                                IntegerArgumentType.getInteger(ctx, "value")
+                                                IntegerArgument.getInteger(ctx, "value")
                                             saved(ctx.source, "maxStackSize", DropStackerConfig.maxStackSize)
                                         }
                                 )
@@ -80,10 +81,10 @@ object DropStackerCommand {
                         .then(
                             Commands.literal("scanInterval")
                                 .then(
-                                    Commands.argument("value", IntegerArgumentType.integer(1))
+                                    Commands.argument("value", IntegerArgument.integer(1))
                                         .executes { ctx ->
                                             DropStackerConfig.scanInterval =
-                                                IntegerArgumentType.getInteger(ctx, "value")
+                                                IntegerArgument.getInteger(ctx, "value")
                                             if (DropStackerConfig.maxScanInterval < DropStackerConfig.scanInterval) {
                                                 DropStackerConfig.maxScanInterval = DropStackerConfig.scanInterval
                                             }
@@ -94,10 +95,10 @@ object DropStackerCommand {
                         .then(
                             Commands.literal("radius")
                                 .then(
-                                    Commands.argument("value", DoubleArgumentType.doubleArg(0.0, 64.0))
+                                    Commands.argument("value", DoubleArgument.doubleArg(0.0, 64.0))
                                         .executes { ctx ->
                                             DropStackerConfig.radius =
-                                                DoubleArgumentType.getDouble(ctx, "value")
+                                                DoubleArgument.getDouble(ctx, "value")
                                             saved(ctx.source, "radius", DropStackerConfig.radius)
                                         }
                                 )
@@ -105,10 +106,10 @@ object DropStackerCommand {
                         .then(
                             Commands.literal("verticalRadius")
                                 .then(
-                                    Commands.argument("value", DoubleArgumentType.doubleArg(0.0, 64.0))
+                                    Commands.argument("value", DoubleArgument.doubleArg(0.0, 64.0))
                                         .executes { ctx ->
                                             DropStackerConfig.verticalRadius =
-                                                DoubleArgumentType.getDouble(ctx, "value")
+                                                DoubleArgument.getDouble(ctx, "value")
                                             saved(ctx.source, "verticalRadius", DropStackerConfig.verticalRadius)
                                         }
                                 )
