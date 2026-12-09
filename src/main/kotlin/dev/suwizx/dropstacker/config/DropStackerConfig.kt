@@ -2,9 +2,9 @@ package dev.suwizx.dropstacker.config
 
 import com.google.gson.GsonBuilder
 import dev.suwizx.dropstacker.stack.StackLabel
-import net.fabricmc.loader.api.FabricLoader
 import org.slf4j.LoggerFactory
 import java.io.File
+import java.nio.file.Path
 
 /**
  * How a receiving stack's despawn timer is affected when it absorbs a neighbour.
@@ -54,7 +54,9 @@ object DropStackerConfig {
     var whitelist: List<String> = emptyList()
     var overrides: Map<String, Int> = emptyMap()
 
-    private val configFile: File = FabricLoader.getInstance().configDir.resolve("drop-stacker.json").toFile()
+    /** Set by each loader's entrypoint before the first [load]. */
+    lateinit var configDir: Path
+    private val configFile: File get() = configDir.resolve("drop-stacker.json").toFile()
     private val gson = GsonBuilder().setPrettyPrinting().create()
 
     fun load() {

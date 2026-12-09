@@ -4,6 +4,7 @@ import dev.suwizx.dropstacker.command.DropStackerCommand
 import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.config.ItemRules
 import net.fabricmc.api.ModInitializer
+import net.fabricmc.loader.api.FabricLoader
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents
 import org.slf4j.LoggerFactory
@@ -12,6 +13,7 @@ object DropStacker : ModInitializer {
     private val logger = LoggerFactory.getLogger("drop-stacker")
 
     override fun onInitialize() {
+        DropStackerConfig.configDir = FabricLoader.getInstance().configDir
         DropStackerConfig.load()
 
         CommandRegistrationCallback.EVENT.register { dispatcher, _, _ ->
