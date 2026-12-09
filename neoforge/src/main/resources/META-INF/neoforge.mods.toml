@@ -1,0 +1,19 @@
+modLoader = "javafml"
+loaderVersion = "[1,)"
+license = "MIT"
+
+[[mods]]
+modId = "drop_stacker"
+version = "${file.jarVersion}"
+displayName = "Drop Stacker"
+iconFile = "assets/drop-stacker/icon.png"
+description = "Automatically merges dropped item entities on the ground into stacked entities."
+
+[[mixins]]
+config = "drop-stacker.mixins.json"
+
+[[dependencies.drop_stacker]]
+modId = "minecraft"
+type = "required"
+versionRange = "[26.4,26.5)"
+side = "BOTH"

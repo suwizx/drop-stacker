@@ -4,12 +4,17 @@ pluginManagement {
 			name = "Fabric"
 			url = uri("https://maven.fabricmc.net/")
 		}
+		maven {
+			name = "NeoForged"
+			url = uri("https://maven.neoforged.net/releases")
+		}
 		mavenCentral()
 		gradlePluginPortal()
 	}
 
 	plugins {
 		id("net.fabricmc.fabric-loom") version providers.gradleProperty("loom_version")
+		id("net.neoforged.moddev") version providers.gradleProperty("moddevgradle_version")
 	}
 }
 
@@ -21,3 +26,5 @@ plugins {
 
 // Should match your modid
 rootProject.name = "drop-stacker"
+
+include("neoforge")
