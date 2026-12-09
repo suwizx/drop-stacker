@@ -24,6 +24,8 @@ sourceSets {
 	// into the run's mods folder, so the run proves the release jar (and its jar-in-jar stdlib) loads.
 	create("gametest") {
 		compileClasspath += main.get().output
+		// The same gametests the Fabric build runs, compiled unchanged against a stand-in @GameTest.
+		kotlin.srcDir(rootProject.file("src/gametest/kotlin"))
 	}
 }
 
