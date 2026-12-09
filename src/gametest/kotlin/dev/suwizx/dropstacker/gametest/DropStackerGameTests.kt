@@ -9,13 +9,17 @@ import com.mojang.authlib.GameProfile
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.gametest.framework.GameTestHelper
+import net.minecraft.commands.CommandSource
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
+import net.minecraft.network.chat.FormattedText
+import net.minecraft.network.chat.Style
 import net.minecraft.network.chat.TextColor
 import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket
 import net.minecraft.server.level.ServerEntity
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.permissions.LevelBasedPermissionSet
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.EntityTypes
@@ -32,6 +36,7 @@ import net.minecraft.world.level.block.entity.HopperBlockEntity
 import net.minecraft.world.level.storage.TagValueInput
 import net.minecraft.world.level.storage.TagValueOutput
 import net.minecraft.world.phys.Vec3
+import java.util.Optional
 import java.util.UUID
 
 /**
@@ -289,6 +294,80 @@ class DropStackerGameTests {
         helper.succeed()
     }
 
+    /**
+     * `/dropstacker` changes the config, reports what it did, rejects out-of-range values, and is
+     * refused below permission level 2. Runs through the real dispatcher, as a typed command would.
+     */
+    @GameTest
+    fun dropstackerCommandChangesConfig(helper: GameTestHelper) {
+        val server = helper.level.server
+        val messages = mutableListOf<String>()
+        val capture = object : CommandSource {
+            override fun sendSystemMessage(message: Component) {
+                messages += message.string
+            }
+
+            override fun acceptsSuccess() = true
+            override fun acceptsFailure() = true
+            override fun shouldInformAdmins() = false
+        }
+        val source = server.createCommandSourceStack(helper.level).withSource(capture)
+        val gamemaster = source.withPermission(LevelBasedPermissionSet.GAMEMASTER)
+        val moderator = source.withPermission(LevelBasedPermissionSet.MODERATOR)
+        fun run(command: String) = server.commands.performPrefixedCommand(gamemaster, command)
+
+        val before = with(DropStackerConfig) { listOf(enabled, maxStackSize, scanInterval, maxScanInterval, radius, verticalRadius) }
+        try {
+            DropStackerConfig.maxScanInterval = 5
+            run("dropstacker set maxStackSize 500")
+            run("dropstacker set scanInterval 7")
+            run("dropstacker set radius 6.5")
+            run("dropstacker set verticalRadius 3")
+            helper.assertTrue(DropStackerConfig.maxStackSize == 500, "maxStackSize should be 500, got ${DropStackerConfig.maxStackSize}")
+            helper.assertTrue(DropStackerConfig.scanInterval == 7, "scanInterval should be 7, got ${DropStackerConfig.scanInterval}")
+            helper.assertTrue(DropStackerConfig.maxScanInterval == 7, "maxScanInterval should follow scanInterval up to 7, got ${DropStackerConfig.maxScanInterval}")
+            helper.assertTrue(DropStackerConfig.radius == 6.5, "radius should be 6.5, got ${DropStackerConfig.radius}")
+            helper.assertTrue(DropStackerConfig.verticalRadius == 3.0, "verticalRadius should be 3.0, got ${DropStackerConfig.verticalRadius}")
+            helper.assertTrue(
+                messages == listOf("maxStackSize = 500", "scanInterval = 7", "radius = 6.5", "verticalRadius = 3.0"),
+                "unexpected replies: $messages",
+            )
+
+            run("dropstacker set radius 65")
+            run("dropstacker set maxStackSize 0")
+            helper.assertTrue(DropStackerConfig.radius == 6.5 && DropStackerConfig.maxStackSize == 500, "out-of-range values must be rejected")
+
+            messages.clear()
+            run("dropstacker toggle")
+            helper.assertTrue(!DropStackerConfig.enabled && messages == listOf("Drop Stacker is now disabled."), "toggle should disable, replies: $messages")
+            run("dropstacker toggle")
+            helper.assertTrue(DropStackerConfig.enabled, "second toggle should enable again")
+
+            messages.clear()
+            run("dropstacker stats")
+            helper.assertTrue(messages.firstOrNull() == "Drop Stacker stats", "stats should start with its heading, got $messages")
+            helper.assertTrue("  maxStackSize: 500" in messages, "stats should report maxStackSize, got $messages")
+
+            messages.clear()
+            run("dropstacker resetstats")
+            helper.assertTrue(messages == listOf("Stats reset.") && StackEngine.mergesPerformed == 0L, "resetstats should zero the stats, replies: $messages")
+
+            server.commands.performPrefixedCommand(moderator, "dropstacker set maxStackSize 42")
+            helper.assertTrue(DropStackerConfig.maxStackSize == 500, "a level-1 source must not run /dropstacker")
+        } finally {
+            with(DropStackerConfig) {
+                enabled = before[0] as Boolean
+                maxStackSize = before[1] as Int
+                scanInterval = before[2] as Int
+                maxScanInterval = before[3] as Int
+                radius = before[4] as Double
+                verticalRadius = before[5] as Double
+                save()
+            }
+        }
+        helper.succeed()
+    }
+
     /** The mod's own label is saved as the entity's custom name and must still be recognised after a reload. */
     @GameTest
     fun labelKeepsUpdatingAfterReload(helper: GameTestHelper) {
@@ -342,7 +421,7 @@ class DropStackerGameTests {
     }) {
         val name = pile(helper, 200).customName
         helper.assertTrue(name?.string == "200", "label should be the bare count, got '${name?.string}'")
-        val color = name?.toFlatList()?.firstOrNull { it.string.isNotEmpty() }?.style?.color
+        val color = name?.visitUnbounded(FormattedText.StyledContentConsumer { style, text -> if (text.isNotEmpty()) Optional.of(style) else Optional.empty() }, Style.EMPTY)?.orElse(null)?.color
         helper.assertTrue(color == TextColor.fromLegacyFormat(ChatFormatting.WHITE), "count should be white, got $color")
 
         DropStackerConfig.labelFormat = "&#ff8800{stacks} stacks{timer}"
@@ -506,7 +585,7 @@ class DropStackerGameTests {
         val problems = ProblemReporter.Collector()
         val output = TagValueOutput.createWithContext(problems, helper.level.registryAccess())
         entity.saveWithoutId(output)
-        helper.assertTrue(problems.isEmpty, "save reported problems: ${problems.treeReport}")
+        helper.assertTrue(!problems.hasAnyProblems(), "save reported problems: ${problems.treeReport}")
         return output.buildResult()
     }
 

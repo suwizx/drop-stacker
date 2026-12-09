@@ -25,7 +25,7 @@ The output JAR is in `build/libs/`.
 
 ## Architecture
 
-This is a Fabric mod for Minecraft 26.3 written in Kotlin that automatically stacks dropped item entities on the ground.
+This is a Fabric mod for Minecraft 26.4 written in Kotlin that automatically stacks dropped item entities on the ground.
 
 **Core flow:** merging is *push*-based. `ServerLevelMixin` hooks `ServerLevel.addFreshEntity` so a new drop joins a nearby pile in the tick it spawns (`StackEngine.joinNeighbours`: the newcomer is drained into the existing pile, never the other way round). `ItemEntityMixin` also runs a periodic scan as a safety net (for items that moved, or loaded from disk), with an adaptive backoff that slows idle piles down to `maxScanInterval`. All merging is server-side; a vanilla client needs no mod.
 
@@ -40,7 +40,7 @@ This is a Fabric mod for Minecraft 26.3 written in Kotlin that automatically sta
 - `accessor/ItemEntityAccessor.kt` — plain Kotlin interface (not `@Accessor`) mixed into `ItemEntity`, exposing private `age`/`pickupDelay` and the mod's per-entity state
 - `config/DropStackerConfig.kt` — GSON-backed config, with migration from the 1.0.x `scanRadiusX/Y/Z` keys
 - `config/ItemRules.kt` — resolves blacklist/whitelist/overrides from strings to `Item` refs and `TagKey`s once, so the scan predicate allocates nothing
-- `command/DropStackerCommand.kt` — `/dropstacker`
+- `command/DropStackerCommand.kt` — `/dropstacker`. Since 26.4, arguments must be the `net.minecraft.commands.arguments` types (`IntegerArgument`, `DoubleArgument`) and `requires` must use `Commands.hasPermission(CommandPermissionLevels...)`: Brigadier's own argument types still compile but crash when a world loads
 - `DropStacker.kt` — entrypoint; loads config, registers the command, invalidates `ItemRules` on datapack reload
 
 **Performance invariants** (these are the reasons the code looks the way it does — don't undo them):
@@ -59,12 +59,12 @@ The mod's own label is saved as the entity's custom name, so `ItemEntityMixin` a
 
 **Source sets:** The project uses Fabric Loom's split environment feature. `src/main` is common/server-side; `src/client` is client-only and currently empty. Mixins are declared separately in `drop-stacker.mixins.json` (server) and `drop-stacker.client.mixins.json` (client).
 
-**Testing:** **run `./gradlew build` after every change** — Loom wires `runGameTest` into `check`, so it runs the Fabric server gametests headlessly and fails the build on any failing test. `./gradlew runGameTest` runs just the tests. Tests live in the separate `gametest` source set (`src/gametest/kotlin/.../gametest/DropStackerGameTests.kt`, its own `drop-stacker-gametest` mod), so none of it ships in the release jar. Add a gametest with every fix or feature; for a bug, write the test first and watch it fail. Note that in 26.3 entity type constants live in `EntityTypes`, not `EntityType`.
+**Testing:** **run `./gradlew build` after every change** — Loom wires `runGameTest` into `check`, so it runs the Fabric server gametests headlessly and fails the build on any failing test. `./gradlew runGameTest` runs just the tests. Tests live in the separate `gametest` source set (`src/gametest/kotlin/.../gametest/DropStackerGameTests.kt`, its own `drop-stacker-gametest` mod), so none of it ships in the release jar. Add a gametest with every fix or feature; for a bug, write the test first and watch it fail. Note that since 26.3 entity type constants live in `EntityTypes`, not `EntityType`.
 
 For manual testing beyond the gametests, enable RCON in `run/server.properties` and drive `./gradlew runServer` with `/summon item ...` commands. Note that a dev server with **no player connected does not tick item entities reliably** — merge-on-spawn is testable headlessly, but the periodic tick scan needs `runClient` with a player in range.
 
 ## Minecraft version
 
-Targets Minecraft `26.3` with Java 25 (Gradle provisions the JDK 25 toolchain via the foojay resolver in `settings.gradle.kts`). The `minecraft_version` in `gradle.properties` controls which Minecraft mappings and API version Loom uses.
+Targets Minecraft `26.4` with Java 25 (Gradle provisions the JDK 25 toolchain via the foojay resolver in `settings.gradle.kts`). The `minecraft_version` in `gradle.properties` controls which Minecraft mappings and API version Loom uses.
 
-Mappings are **Mojang official**, not Yarn — there is no `mappings(...)` line in `build.gradle.kts`. Note `ResourceLocation` is named `Identifier` in this era, and Loom 1.17 has no `modImplementation` (intermediary is `0.0.0`, so mod deps are consumed unremapped via plain `implementation`).
+Mappings are **Mojang official**, not Yarn — there is no `mappings(...)` line in `build.gradle.kts`. Note `ResourceLocation` is named `Identifier` in this era, and Loom 1.19 has no `modImplementation` (intermediary is `0.0.0`, so mod deps are consumed unremapped via plain `implementation`).

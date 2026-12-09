@@ -21,8 +21,8 @@ A Fabric mod for Minecraft that automatically stacks dropped item entities on th
 
 ## Requirements
 
-- Minecraft 26.3
-- [Fabric Loader](https://fabricmc.net/) 0.19.5+
+- Minecraft 26.4
+- [Fabric Loader](https://fabricmc.net/) 0.20.1+
 - [Fabric API](https://modrinth.com/mod/fabric-api)
 - [Fabric Language Kotlin](https://modrinth.com/mod/fabric-language-kotlin)
 - Java 25+
