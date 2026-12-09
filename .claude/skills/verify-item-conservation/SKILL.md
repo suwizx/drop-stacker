@@ -50,6 +50,19 @@ Move the sync commit forward only after you have read every changed function aga
 
 It compares the bytecode of every vanilla method the mod hooks or the model abstracts (`playerTouch`, `HopperBlockEntity.addItem`, the `pickUpItem` overrides, `addFreshEntity`, `discard`, and others). `same` on every line means the model still describes vanilla. A `CHANGED` method prints its diff, so read it against the model action that stands for it. Last confirmed: Minecraft 26.4, byte-identical to 26.3.
 
+**On NeoForge**, the same methods run as NeoForge patched them. After `./gradlew build`, run:
+
+```bash
+.claude/skills/verify-item-conservation/vanilla-diff.sh neoforge
+```
+
+NeoForge recompiles the game, so this mode compares what each method calls and touches, not its bytecode. Last confirmed on NeoForge 26.4.0.0-beta:
+- `playerTouch` fires NeoForge's pickup events before and after the inventory takes the stack. They are more listener code running inside a pickup, like `onItemPickup`, and `DropDuringPickup` already covers a drop spawning there. A `Pre` listener that denies the pickup returns before anything is taken, as a full inventory does.
+- Save and load add a `lifespan` field. `tick` despawns at `lifespan`, fires an expiry event that can extend it, and lets the item cancel its tick. Despawn is out of scope, so none of this touches conservation.
+- The other 13 methods call the same things as vanilla.
+
+The gametests run on both loaders (`./gradlew build`), so a NeoForge patch that breaks a pickup path fails the build.
+
 ## Run it
 
 ```bash

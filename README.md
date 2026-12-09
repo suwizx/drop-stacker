@@ -21,11 +21,21 @@ A Fabric mod for Minecraft that automatically stacks dropped item entities on th
 
 ## Requirements
 
+Drop Stacker ships one jar per loader. Install the one that matches your server.
+
+**Fabric** (`drop-stacker-<version>.jar`)
 - Minecraft 26.4
 - [Fabric Loader](https://fabricmc.net/) 0.20.1+
 - [Fabric API](https://modrinth.com/mod/fabric-api)
 - [Fabric Language Kotlin](https://modrinth.com/mod/fabric-language-kotlin)
 - Java 25+
+
+**NeoForge** (`drop-stacker-neoforge-<version>.jar`)
+- Minecraft 26.4
+- [NeoForge](https://neoforged.net/) 26.4.0.0-beta+
+- Java 25+
+
+The NeoForge jar bundles the Kotlin standard library, so it needs no Kotlin mod. On NeoForge, the label timer follows `despawnTicks` like on Fabric. An item whose mod gives it a custom lifespan still despawns on its own schedule, but its label counts down from `despawnTicks`.
 
 ## Commands
 
@@ -157,7 +167,7 @@ The default `YOUNGEST` means a pile inherits the longest remaining lifetime when
 ./gradlew build
 ```
 
-Output JAR is in `build/libs/`. Gradle provisions the required Java 25 toolchain automatically.
+The Fabric jar is in `build/libs/`, the NeoForge jar in `neoforge/build/libs/`. `build` runs every gametest on both loaders. Gradle provisions the required Java 25 toolchain automatically.
 
 ## License
 
