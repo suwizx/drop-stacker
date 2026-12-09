@@ -9,6 +9,7 @@ import com.mojang.authlib.GameProfile
 import net.minecraft.ChatFormatting
 import net.minecraft.core.BlockPos
 import net.minecraft.gametest.framework.GameTestHelper
+import net.minecraft.commands.CommandSource
 import net.minecraft.nbt.CompoundTag
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.TextColor
@@ -16,6 +17,7 @@ import net.minecraft.network.protocol.Packet
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket
 import net.minecraft.server.level.ServerEntity
 import net.minecraft.server.level.ServerLevel
+import net.minecraft.server.permissions.LevelBasedPermissionSet
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.SimpleContainer
 import net.minecraft.world.entity.EntityTypes
@@ -286,6 +288,80 @@ class DropStackerGameTests {
         helper.assertTrue(dropped, "the pickup listener never ran")
         helper.assertTrue(held == 64, "one touch should take one stack, got $held")
         helper.assertTrue(held + onGround == 110, "items lost or duplicated: $held held + $onGround on ground != 110")
+        helper.succeed()
+    }
+
+    /**
+     * `/dropstacker` changes the config, reports what it did, rejects out-of-range values, and is
+     * refused below permission level 2. Runs through the real dispatcher, as a typed command would.
+     */
+    @GameTest
+    fun dropstackerCommandChangesConfig(helper: GameTestHelper) {
+        val server = helper.level.server
+        val messages = mutableListOf<String>()
+        val capture = object : CommandSource {
+            override fun sendSystemMessage(message: Component) {
+                messages += message.string
+            }
+
+            override fun acceptsSuccess() = true
+            override fun acceptsFailure() = true
+            override fun shouldInformAdmins() = false
+        }
+        val source = server.createCommandSourceStack().withSource(capture)
+        val gamemaster = source.withPermission(LevelBasedPermissionSet.GAMEMASTER)
+        val moderator = source.withPermission(LevelBasedPermissionSet.MODERATOR)
+        fun run(command: String) = server.commands.performPrefixedCommand(gamemaster, command)
+
+        val before = with(DropStackerConfig) { listOf(enabled, maxStackSize, scanInterval, maxScanInterval, radius, verticalRadius) }
+        try {
+            DropStackerConfig.maxScanInterval = 5
+            run("dropstacker set maxStackSize 500")
+            run("dropstacker set scanInterval 7")
+            run("dropstacker set radius 6.5")
+            run("dropstacker set verticalRadius 3")
+            helper.assertTrue(DropStackerConfig.maxStackSize == 500, "maxStackSize should be 500, got ${DropStackerConfig.maxStackSize}")
+            helper.assertTrue(DropStackerConfig.scanInterval == 7, "scanInterval should be 7, got ${DropStackerConfig.scanInterval}")
+            helper.assertTrue(DropStackerConfig.maxScanInterval == 7, "maxScanInterval should follow scanInterval up to 7, got ${DropStackerConfig.maxScanInterval}")
+            helper.assertTrue(DropStackerConfig.radius == 6.5, "radius should be 6.5, got ${DropStackerConfig.radius}")
+            helper.assertTrue(DropStackerConfig.verticalRadius == 3.0, "verticalRadius should be 3.0, got ${DropStackerConfig.verticalRadius}")
+            helper.assertTrue(
+                messages == listOf("maxStackSize = 500", "scanInterval = 7", "radius = 6.5", "verticalRadius = 3.0"),
+                "unexpected replies: $messages",
+            )
+
+            run("dropstacker set radius 65")
+            run("dropstacker set maxStackSize 0")
+            helper.assertTrue(DropStackerConfig.radius == 6.5 && DropStackerConfig.maxStackSize == 500, "out-of-range values must be rejected")
+
+            messages.clear()
+            run("dropstacker toggle")
+            helper.assertTrue(!DropStackerConfig.enabled && messages == listOf("Drop Stacker is now disabled."), "toggle should disable, replies: $messages")
+            run("dropstacker toggle")
+            helper.assertTrue(DropStackerConfig.enabled, "second toggle should enable again")
+
+            messages.clear()
+            run("dropstacker stats")
+            helper.assertTrue(messages.firstOrNull() == "Drop Stacker stats", "stats should start with its heading, got $messages")
+            helper.assertTrue("  maxStackSize: 500" in messages, "stats should report maxStackSize, got $messages")
+
+            messages.clear()
+            run("dropstacker resetstats")
+            helper.assertTrue(messages == listOf("Stats reset.") && StackEngine.mergesPerformed == 0L, "resetstats should zero the stats, replies: $messages")
+
+            server.commands.performPrefixedCommand(moderator, "dropstacker set maxStackSize 42")
+            helper.assertTrue(DropStackerConfig.maxStackSize == 500, "a level-1 source must not run /dropstacker")
+        } finally {
+            with(DropStackerConfig) {
+                enabled = before[0] as Boolean
+                maxStackSize = before[1] as Int
+                scanInterval = before[2] as Int
+                maxScanInterval = before[3] as Int
+                radius = before[4] as Double
+                verticalRadius = before[5] as Double
+                save()
+            }
+        }
         helper.succeed()
     }
 
