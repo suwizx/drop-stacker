@@ -19,13 +19,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # Generate Minecraft sources for IDE navigation
 ./gradlew genSources
+
+# NeoForge: run its gametests alone, or a client with the mod loaded
+./gradlew :neoforge:runGameTestServer
+./gradlew :neoforge:runClient
 ```
 
 The output JAR is in `build/libs/`.
 
 ## Architecture
 
-This is a Fabric mod for Minecraft 26.4 written in Kotlin that automatically stacks dropped item entities on the ground.
+This is a Fabric and NeoForge mod for Minecraft 26.4 written in Kotlin that automatically stacks dropped item entities on the ground.
 
 **Core flow:** merging is *push*-based. `ServerLevelMixin` hooks `ServerLevel.addFreshEntity` so a new drop joins a nearby pile in the tick it spawns (`StackEngine.joinNeighbours`: the newcomer is drained into the existing pile, never the other way round). `ItemEntityMixin` also runs a periodic scan as a safety net (for items that moved, or loaded from disk), with an adaptive backoff that slows idle piles down to `maxScanInterval`. All merging is server-side; a vanilla client needs no mod.
 
@@ -41,7 +45,8 @@ This is a Fabric mod for Minecraft 26.4 written in Kotlin that automatically sta
 - `config/DropStackerConfig.kt` — GSON-backed config, with migration from the 1.0.x `scanRadiusX/Y/Z` keys
 - `config/ItemRules.kt` — resolves blacklist/whitelist/overrides from strings to `Item` refs and `TagKey`s once, so the scan predicate allocates nothing
 - `command/DropStackerCommand.kt` — `/dropstacker`. Since 26.4, arguments must be the `net.minecraft.commands.arguments` types (`IntegerArgument`, `DoubleArgument`) and `requires` must use `Commands.hasPermission(CommandPermissionLevels...)`: Brigadier's own argument types still compile but crash when a world loads
-- `DropStacker.kt` — entrypoint; loads config, registers the command, invalidates `ItemRules` on datapack reload
+- `DropStacker.kt` — Fabric entrypoint; sets the config dir, loads config, registers the command, invalidates `ItemRules` on datapack reload. The only file in `src/main` allowed to import Fabric classes
+- `neoforge/src/main/.../neoforge/DropStackerNeoForge.kt` — the NeoForge entrypoint doing the same through NeoForge events (`TagsUpdatedEvent` is the reload hook)
 
 **Performance invariants** (these are the reasons the code looks the way it does — don't undo them):
 - Scans stagger by `(tickCount + entity.id)`, never bare `tickCount`, or every drop from one mob scans on the same tick.
@@ -59,7 +64,9 @@ The mod's own label is saved as the entity's custom name, so `ItemEntityMixin` a
 
 **Source sets:** The project uses Fabric Loom's split environment feature. `src/main` is common/server-side; `src/client` is client-only and currently empty. Mixins are declared separately in `drop-stacker.mixins.json` (server) and `drop-stacker.client.mixins.json` (client).
 
-**Testing:** **run `./gradlew build` after every change** — Loom wires `runGameTest` into `check`, so it runs the Fabric server gametests headlessly and fails the build on any failing test. `./gradlew runGameTest` runs just the tests. Tests live in the separate `gametest` source set (`src/gametest/kotlin/.../gametest/DropStackerGameTests.kt`, its own `drop-stacker-gametest` mod), so none of it ships in the release jar. Add a gametest with every fix or feature; for a bug, write the test first and watch it fail. Note that since 26.3 entity type constants live in `EntityTypes`, not `EntityType`.
+**NeoForge:** one jar per loader from one Gradle build. The `neoforge/` subproject (ModDevGradle) compiles the root's `src/main` in place, leaving out `DropStacker.kt` and `fabric.mod.json`, so shared code must stay loader-neutral (vanilla plus mixins). The NeoForge mod ID is `drop_stacker`, because NeoForge mod IDs can't contain `-`. Fabric's stays `drop-stacker`, and so does the asset namespace. No KotlinForForge build accepts 26.4, so the NeoForge jar bundles kotlin-stdlib with jarJar. Its version is read from `fabric_kotlin_version`, so bump them together. Shared code is compiled against NeoForge's patched game too, so a NeoForge signature change fails the build.
+
+**Testing:** **run `./gradlew build` after every change** — Loom wires `runGameTest` into `check`, so it runs the Fabric server gametests headlessly and fails the build on any failing test. `./gradlew runGameTest` runs just the tests. Tests live in the separate `gametest` source set (`src/gametest/kotlin/.../gametest/DropStackerGameTests.kt`, its own `drop-stacker-gametest` mod), so none of it ships in the release jar. Add a gametest with every fix or feature; for a bug, write the test first and watch it fail. Note that since 26.3 entity type constants live in `EntityTypes`, not `EntityType`. The NeoForge gametest source set compiles the same `src/gametest/kotlin` file unchanged, against a test-only stand-in for Fabric's `@GameTest` (`neoforge/src/gametest/java/net/fabricmc/...`). `DropStackerNeoForgeGameTests` registers every annotated method with Fabric's defaults, so a new `@GameTest` runs on both loaders without extra work.
 
 For manual testing beyond the gametests, enable RCON in `run/server.properties` and drive `./gradlew runServer` with `/summon item ...` commands. Note that a dev server with **no player connected does not tick item entities reliably** — merge-on-spawn is testable headlessly, but the periodic tick scan needs `runClient` with a player in range.
 
