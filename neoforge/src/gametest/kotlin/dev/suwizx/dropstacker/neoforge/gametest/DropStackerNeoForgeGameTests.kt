@@ -2,6 +2,8 @@ package dev.suwizx.dropstacker.neoforge.gametest
 
 import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.config.ItemRules
+import dev.suwizx.dropstacker.gametest.DropStackerGameTests
+import net.fabricmc.fabric.api.gametest.v1.GameTest
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.gametest.framework.FunctionGameTestInstance
 import net.minecraft.gametest.framework.GameTestHelper
@@ -18,10 +20,12 @@ import net.neoforged.bus.api.IEventBus
 import net.neoforged.fml.common.Mod
 import net.neoforged.neoforge.event.RegisterGameTestsEvent
 import net.neoforged.neoforge.registries.DeferredRegister
+import java.lang.reflect.InvocationTargetException
 import java.util.function.Consumer
 
 private const val NS = "drop_stacker_gametest"
 private fun id(path: String) = Identifier.fromNamespaceAndPath(NS, path)
+private fun snake(name: String) = name.replace(Regex("([a-z0-9])([A-Z])"), "$1_$2").lowercase()
 
 @Mod(NS)
 class DropStackerNeoForgeGameTests(modBus: IEventBus) {
@@ -29,6 +33,22 @@ class DropStackerNeoForgeGameTests(modBus: IEventBus) {
     private val merge = functions.register("two_cobblestone_drops_merge") { -> Consumer<GameTestHelper>(::twoDropsMerge) }
     private val command = functions.register("dropstacker_command_runs") { -> Consumer<GameTestHelper>(::commandRuns) }
     private val reload = functions.register("reload_refreshes_item_rules") { -> Consumer<GameTestHelper>(::reloadRefreshesItemRules) }
+
+    /** Every @GameTest in the shared Fabric suite, keyed by its method name in snake case. */
+    private val shared = DropStackerGameTests::class.java.declaredMethods
+        .filter { it.isAnnotationPresent(GameTest::class.java) }
+        .sortedBy { it.name }
+        .map { method ->
+            functions.register(snake(method.name)) { ->
+                Consumer<GameTestHelper> { helper ->
+                    try {
+                        method.invoke(DropStackerGameTests(), helper)
+                    } catch (e: InvocationTargetException) {
+                        throw e.targetException
+                    }
+                }
+            }
+        }
 
     init {
         functions.register(modBus)
@@ -38,6 +58,9 @@ class DropStackerNeoForgeGameTests(modBus: IEventBus) {
             e.registerTest(id("two_cobblestone_drops_merge"), FunctionGameTestInstance(merge.key!!, data))
             e.registerTest(id("dropstacker_command_runs"), FunctionGameTestInstance(command.key!!, data))
             e.registerTest(id("reload_refreshes_item_rules"), FunctionGameTestInstance(reload.key!!, TestData(env, id("empty"), 400, 0, true)))
+            // Fabric's @GameTest defaults: an empty structure, 20 ticks, required.
+            val sharedData = TestData(env, id("empty"), 20, 0, true)
+            shared.forEach { e.registerTest(it.id, FunctionGameTestInstance(it.key!!, sharedData)) }
         }
     }
 
