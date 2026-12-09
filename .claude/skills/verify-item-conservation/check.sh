@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Model-checks PileConservation.tla with TLC.
-# Usage: check.sh [CONFIG] [extra TLC args]   CONFIG: PileConservation (default) or NoReentry
+# Usage: check.sh [CONFIG] [extra TLC args]   CONFIG defaults to PileConservation
 # Exit 0: every invariant holds. Exit 12: an invariant broke (TLC prints the trace).
 set -euo pipefail
 

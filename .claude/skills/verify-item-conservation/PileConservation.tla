@@ -14,8 +14,7 @@ CONSTANTS
     Max,        \* StackEngine.effectiveMax: the configured pile ceiling
     SaveCap,    \* Item.ABSOLUTE_MAX_STACK_SIZE (99): the disk codec's ceiling
     MaxItems,   \* bound on items dropped in one behaviour
-    MaxMergePerPass, \* DropStackerConfig.maxMergePerPass: the getEntities limit
-    Reentry     \* TRUE: a new drop may spawn while a player pickup is running
+    MaxMergePerPass  \* DropStackerConfig.maxMergePerPass: the getEntities limit
 
 ASSUME Cap < Max /\ Cap < SaveCap
 
@@ -48,8 +47,8 @@ Discard(w, e, c) ==
     IF e = c THEN [w EXCEPT !.flag = TRUE]
     ELSE [w EXCEPT !.st[e] = "discarded"]
 
-\* StackEngine.isMergeable, reduced to what can change here.
-Mergeable(w, e) == w.st[e] = "alive" /\ w.cnt[e] > 0 /\ w.cnt[e] < Max
+\* StackEngine.isMergeable, reduced to what can change here. The pile being collected (c) sits out.
+Mergeable(w, e, c) == e # c /\ w.st[e] = "alive" /\ w.cnt[e] > 0 /\ w.cnt[e] < Max
 
 \* StackEngine.drain: takes from `other`, never writes the host's count.
 Drain(w, other, wanted, c) ==
@@ -65,8 +64,8 @@ Orders(S) == {f \in [1..Cardinality(S) -> S] :
 InRange(w, e) == UNION {Orders(S) : S \in SUBSET {o \in Ids \ {e} : w.st[o] = "alive"}}
 
 \* Level.getEntities with the isMergeable predicate and the maxMergePerPass limit.
-Scan(w, order) ==
-    LET hits == SelectSeq(order, LAMBDA x : Mergeable(w, x))
+Scan(w, order, c) ==
+    LET hits == SelectSeq(order, LAMBDA x : Mergeable(w, x, c))
     IN  SubSeq(hits, 1, Min(MaxMergePerPass, Len(hits)))
 
 \* StackEngine.joinNeighbours, the loop over existing piles.
@@ -92,7 +91,7 @@ AbsorbLoop(w, lst, pending, c) ==
          IN  AbsorbLoop(r.w, Tail(lst), pending + r.taken, c)
 
 Absorb(w, h, s, c) ==
-    IF ~Mergeable(w, h) THEN w
+    IF ~Mergeable(w, h, c) THEN w
     ELSE LET rcv == Biggest(w, h, s)
              lst == IF rcv = h THEN s ELSE Append(SelectSeq(s, LAMBDA x : x # rcv), h)
              res == AbsorbLoop(w, lst, w.cnt[rcv], c)
@@ -103,8 +102,8 @@ Absorb(w, h, s, c) ==
 \* absorbNeighbours call scans the same box, so both scans share one range and order.
 SpawnResults(w0, i, n, c) ==
     LET w1 == [w0 EXCEPT !.st[i] = "alive", !.cnt[i] = n, !.same[i] = TRUE]
-    IN  { LET j == JoinLoop(w1, i, Scan(w1, order), c)
-          IN  IF j.st[i] = "alive" THEN Absorb(j, i, Scan(j, order), c) ELSE j
+    IN  { LET j == JoinLoop(w1, i, Scan(w1, order, c), c)
+          IN  IF j.st[i] = "alive" THEN Absorb(j, i, Scan(j, order, c), c) ELSE j
         : order \in InRange(w1, i) }
 
 Free == {i \in Ids : st[i] = "none"}
@@ -137,8 +136,8 @@ ItemDropped(n) ==
 \* ItemEntityMixin.dropstackerOnTick -> absorbNeighbours.
 TickScan(e) ==
     /\ ~pk.active
-    /\ Mergeable(W, e)
-    /\ \E order \in InRange(W, e) : SetW(Absorb(W, e, Scan(W, order), 0))
+    /\ Mergeable(W, e, 0)
+    /\ \E order \in InRange(W, e) : SetW(Absorb(W, e, Scan(W, order, 0), 0))
     /\ UNCHANGED <<pk, collected, spawned>>
 
 \* Chunk save then load: dropstackerCapSavedStack, dropstackerOnSave, dropstackerOnLoad.
@@ -209,7 +208,6 @@ HandMobTakes(all) ==
 \* and other mods' listeners run there, synchronously, and can spawn a drop: addFreshEntity ->
 \* joinNeighbours while the pile is still collecting.
 DropDuringPickup(n) ==
-    /\ Reentry
     /\ pk.active /\ pk.pc = "window"
     /\ spawned + n <= MaxItems
     /\ Free # {}
