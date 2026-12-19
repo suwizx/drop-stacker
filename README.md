@@ -35,7 +35,7 @@ Drop Stacker ships one jar per loader. Install the one that matches your server.
 - [NeoForge](https://neoforged.net/) 26.4.0.0-beta+
 - Java 25+
 
-The NeoForge jar bundles the Kotlin standard library, so it needs no Kotlin mod. On NeoForge, the label timer follows `despawnTicks` like on Fabric. An item whose mod gives it a custom lifespan still despawns on its own schedule, but its label counts down from `despawnTicks`.
+The NeoForge jar bundles the Kotlin standard library, so it needs no Kotlin mod. When `despawnTicks` is left at the vanilla `6000` default, NeoForge labels and merge checks follow each item's `lifespan` automatically; setting a custom `despawnTicks` overrides despawn timing on both loaders (clamped to `32766` ticks).
 
 ## Commands
 

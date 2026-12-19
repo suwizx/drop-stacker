@@ -9,7 +9,7 @@ version = "${version}"
 displayName = "Drop Stacker"
 authors = "suwizx"
 modUrl = "https://github.com/suwizx/drop-stacker"
-logoFile = "assets/drop-stacker/icon.png"
+iconFile = "assets/drop-stacker/icon.png"
 description = "Automatically merges dropped item entities on the ground into stacked entities, reducing item lag on servers and singleplayer worlds."
 
 [[mixins]]
