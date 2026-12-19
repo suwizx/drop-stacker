@@ -3,7 +3,7 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
 	id("net.fabricmc.fabric-loom")
 	`maven-publish`
-	id("org.jetbrains.kotlin.jvm") version "2.5.0"
+	id("org.jetbrains.kotlin.jvm")
 }
 
 version = providers.gradleProperty("mod_version").get()
@@ -18,21 +18,14 @@ repositories {
 }
 
 loom {
-	splitEnvironmentSourceSets()
-
 	mods {
 		register("drop-stacker") {
 			sourceSet(sourceSets.main.get())
-			sourceSet(sourceSets.getByName("client"))
 		}
 	}
 }
 
 fabricApi {
-	configureDataGeneration {
-		client = true
-	}
-
 	// Server gametests live in their own `gametest` source set and mod, so none of it ships in the
 	// release jar. Loom wires `runGameTest` into `check`, which means `./gradlew build` runs them.
 	configureTests {
@@ -57,10 +50,17 @@ dependencies {
 }
 
 tasks.processResources {
-	inputs.property("version", version)
+	val props = mapOf(
+		"version" to project.version,
+		"loader_version" to providers.gradleProperty("loader_version").get(),
+		"minecraft_version" to providers.gradleProperty("minecraft_version").get(),
+		"fabric_api_version" to providers.gradleProperty("fabric_api_version").get().substringBefore("+"),
+		"fabric_kotlin_version" to providers.gradleProperty("fabric_kotlin_version").get(),
+	)
+	props.forEach { (k, v) -> inputs.property(k, v) }
 
 	filesMatching("fabric.mod.json") {
-		expand("version" to version)
+		expand(props)
 	}
 }
 

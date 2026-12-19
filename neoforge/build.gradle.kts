@@ -32,7 +32,7 @@ sourceSets {
 configurations["gametestCompileOnly"].extendsFrom(configurations.implementation.get())
 configurations["gametestRuntimeClasspath"].exclude(group = "org.jetbrains.kotlin")
 
-val installJar = tasks.register<Copy>("installJarForGameTest") {
+val installJar = tasks.register<Sync>("installJarForGameTest") {
 	from(tasks.jar)
 	into(layout.projectDirectory.dir("run/gametest/mods"))
 }
@@ -71,6 +71,23 @@ dependencies {
 			strictly("[$kotlinVersion,)")
 			prefer(kotlinVersion)
 		}
+	}
+}
+
+tasks.processResources {
+	val mcVersion = providers.gradleProperty("minecraft_version").get()
+	val mcParts = mcVersion.split(".")
+	val mcNextMinor = "${mcParts[0]}.${mcParts[1].toInt() + 1}"
+	val props = mapOf(
+		"version" to project.version,
+		"minecraft_version" to mcVersion,
+		"minecraft_next_minor" to mcNextMinor,
+		"neoforge_version" to providers.gradleProperty("neoforge_version").get(),
+	)
+	props.forEach { (k, v) -> inputs.property(k, v) }
+
+	filesMatching("META-INF/neoforge.mods.toml") {
+		expand(props)
 	}
 }
 

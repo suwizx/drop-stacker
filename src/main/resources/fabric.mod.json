@@ -21,32 +21,16 @@
 				"value": "dev.suwizx.dropstacker.DropStacker",
 				"adapter": "kotlin"
 			}
-		],
-		"client": [
-			{
-				"value": "dev.suwizx.dropstacker.client.DropStackerClient",
-				"adapter": "kotlin"
-			}
-		],
-		"fabric-datagen": [
-			{
-				"value": "dev.suwizx.dropstacker.client.DropStackerDataGenerator",
-				"adapter": "kotlin"
-			}
 		]
 	},
 	"mixins": [
-		"drop-stacker.mixins.json",
-		{
-			"config": "drop-stacker.client.mixins.json",
-			"environment": "client"
-		}
+		"drop-stacker.mixins.json"
 	],
 	"depends": {
-		"fabricloader": ">=0.20.1",
-		"minecraft": "~26.4",
+		"fabricloader": ">=${loader_version}",
+		"minecraft": "~${minecraft_version}",
 		"java": ">=25",
-		"fabric-api": "*",
-		"fabric-language-kotlin": "*"
+		"fabric-api": ">=${fabric_api_version}",
+		"fabric-language-kotlin": ">=${fabric_kotlin_version}"
 	}
 }

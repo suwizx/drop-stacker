@@ -1,19 +1,30 @@
 modLoader = "javafml"
-loaderVersion = "[1,)"
+loaderVersion = "[13,)"
 license = "MIT"
+issueTrackerURL = "https://github.com/suwizx/drop-stacker/issues"
 
 [[mods]]
 modId = "drop_stacker"
-version = "${file.jarVersion}"
+version = "${version}"
 displayName = "Drop Stacker"
-iconFile = "assets/drop-stacker/icon.png"
-description = "Automatically merges dropped item entities on the ground into stacked entities."
+authors = "suwizx"
+modUrl = "https://github.com/suwizx/drop-stacker"
+logoFile = "assets/drop-stacker/icon.png"
+description = "Automatically merges dropped item entities on the ground into stacked entities, reducing item lag on servers and singleplayer worlds."
 
 [[mixins]]
 config = "drop-stacker.mixins.json"
 
 [[dependencies.drop_stacker]]
+modId = "neoforge"
+type = "required"
+versionRange = "[${neoforge_version},${minecraft_next_minor})"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.drop_stacker]]
 modId = "minecraft"
 type = "required"
-versionRange = "[26.4,26.5)"
+versionRange = "[${minecraft_version},${minecraft_next_minor})"
+ordering = "NONE"
 side = "BOTH"
