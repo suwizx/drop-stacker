@@ -24,14 +24,26 @@ abstract class ServerEntityMixin {
     @Shadow @Final private Entity entity;
 
     @ModifyArg(
-        method = {"sendPairingData", "sendDirtyEntityData"},
+        method = "sendPairingData",
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/network/protocol/game/ClientboundSetEntityDataPacket;<init>(ILjava/util/List;)V"
         ),
         index = 1
     )
-    private List<SynchedEntityData.DataValue<?>> dropstackerHideLabelBehindWalls(List<SynchedEntityData.DataValue<?>> values) {
-        return LabelVisibility.INSTANCE.withDiscreteFlag(entity, values);
+    private List<SynchedEntityData.DataValue<?>> dropstackerHideLabelOnPairing(List<SynchedEntityData.DataValue<?>> values) {
+        return LabelVisibility.INSTANCE.applyDiscreteFlag(entity, values, false);
+    }
+
+    @ModifyArg(
+        method = "sendDirtyEntityData",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/network/protocol/game/ClientboundSetEntityDataPacket;<init>(ILjava/util/List;)V"
+        ),
+        index = 1
+    )
+    private List<SynchedEntityData.DataValue<?>> dropstackerSyncLabelOnUpdate(List<SynchedEntityData.DataValue<?>> values) {
+        return LabelVisibility.INSTANCE.applyDiscreteFlag(entity, values, true);
     }
 }

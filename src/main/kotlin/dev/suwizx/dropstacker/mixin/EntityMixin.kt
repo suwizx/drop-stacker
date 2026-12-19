@@ -15,8 +15,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
  */
 @Mixin(Entity::class)
 abstract class EntityMixin {
-    @Inject(method = ["discard"], at = [At("HEAD")], cancellable = true)
-    private fun dropstackerKeepCollectedPile(ci: CallbackInfo) {
+    @Inject(method = ["remove"], at = [At("HEAD")], cancellable = true)
+    private fun dropstackerKeepCollectedPile(reason: Entity.RemovalReason, ci: CallbackInfo) {
+        if (reason != Entity.RemovalReason.DISCARDED) return
         val self = this as Any
         if (self is ItemEntityAccessor && self.dropstacker_collecting) {
             self.dropstacker_discardedWhileCollecting = true

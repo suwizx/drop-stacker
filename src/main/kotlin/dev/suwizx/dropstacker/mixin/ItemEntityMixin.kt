@@ -3,6 +3,7 @@ package dev.suwizx.dropstacker.mixin
 import dev.suwizx.dropstacker.accessor.ItemEntityAccessor
 import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.config.LabelMode
+import dev.suwizx.dropstacker.stack.ItemLifespan
 import dev.suwizx.dropstacker.stack.StackEngine
 import dev.suwizx.dropstacker.stack.StackLabel
 import net.minecraft.network.chat.Component
@@ -15,6 +16,7 @@ import net.minecraft.world.level.storage.ValueInput
 import net.minecraft.world.level.storage.ValueOutput
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation
 import net.minecraft.world.entity.player.Player
 import org.spongepowered.asm.mixin.Mixin
 import org.spongepowered.asm.mixin.Shadow
@@ -22,6 +24,7 @@ import org.spongepowered.asm.mixin.Unique
 import org.spongepowered.asm.mixin.injection.At
 import org.spongepowered.asm.mixin.injection.Inject
 import org.spongepowered.asm.mixin.injection.ModifyArg
+import org.spongepowered.asm.mixin.injection.Slice
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
 import java.util.Objects
@@ -56,6 +59,9 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
     @Unique
     private var dropstackerBackoff: Int = 0
 
+    @Unique
+    private var dropstackerNextScanTick: Int = -1
+
     /**
      * The exact component this mixin last wrote to `customName`.
      *
@@ -72,6 +78,9 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
     @Unique
     private var dropstackerDiscardedWhileCollecting: Boolean = false
 
+    @Unique
+    private var dropstackerSentDiscrete: Boolean = false
+
     // --- ItemEntityAccessor ---
 
     override var dropstacker_collecting: Boolean
@@ -84,6 +93,12 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
         get() = dropstackerDiscardedWhileCollecting
         set(value) {
             dropstackerDiscardedWhileCollecting = value
+        }
+
+    override var dropstacker_sentDiscrete: Boolean
+        get() = dropstackerSentDiscrete
+        set(value) {
+            dropstackerSentDiscrete = value
         }
 
     override fun dropstacker_pickupDelay(): Int = this.pickupDelay
@@ -113,7 +128,9 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
     }
 
     override fun dropstacker_resetBackoff() {
-        this.dropstackerBackoff = DropStackerConfig.scanInterval
+        val interval = DropStackerConfig.scanInterval
+        this.dropstackerBackoff = interval
+        this.dropstackerNextScanTick = (this as Any as ItemEntity).tickCount + interval
     }
 
     override fun dropstacker_hasForeignName(): Boolean {
@@ -123,10 +140,22 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
 
     override fun dropstacker_refreshLabel() {
         val entity = this as Any as ItemEntity
-        val count = this.getItem().count
+        if (entity.level().isClientSide) return
 
         // Never overwrite a genuine name.
         if (dropstacker_hasForeignName()) return
+
+        if (!DropStackerConfig.enabled) {
+            if (dropstackerAppliedLabel != null) {
+                dropstackerAppliedLabel = null
+                dropstackerLabelKey = StackLabel.NO_LABEL
+                entity.customName = null
+                entity.isCustomNameVisible = false
+            }
+            return
+        }
+
+        val count = this.getItem().count
 
         val key = StackLabel.labelKey(entity, count)
         if (key == dropstackerLabelKey && dropstackerLabelGeneration == StackLabel.generation) return
@@ -148,6 +177,9 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
 
     @Inject(method = ["setItem"], at = [At("TAIL")])
     private fun dropstackerOnSetItem(stack: ItemStack, ci: CallbackInfo) {
+        val entity = this as Any as ItemEntity
+        if (entity.level().isClientSide) return
+        if (!DropStackerConfig.enabled && dropstackerAppliedLabel == null) return
         dropstacker_refreshLabel()
     }
 
@@ -168,16 +200,54 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
             }
         }
 
-        if (dropstackerBackoff <= 0) dropstackerBackoff = DropStackerConfig.scanInterval
-        if ((entity.tickCount + entity.id) % dropstackerBackoff != 0) return
+        val interval = DropStackerConfig.scanInterval
+        if (dropstackerNextScanTick < 0) {
+            dropstackerBackoff = interval
+            dropstackerNextScanTick = entity.tickCount + (entity.id.and(0x7FFFFFFF) % interval)
+        }
+        if (entity.tickCount < dropstackerNextScanTick) return
 
-        if (!StackEngine.isMergeable(entity, this.getItem())) return
+        if (!StackEngine.isMergeable(entity, this.getItem())) {
+            dropstackerNextScanTick = entity.tickCount + dropstackerBackoff
+            return
+        }
 
         if (StackEngine.absorbNeighbours(entity) == 0) {
             // Nothing nearby: back off, up to maxScanInterval. This is only safe because new drops
             // push into existing piles on spawn (ServerLevelMixin) rather than waiting to be polled.
-            val ceiling = DropStackerConfig.maxScanInterval.coerceAtLeast(DropStackerConfig.scanInterval)
+            val ceiling = DropStackerConfig.maxScanInterval.coerceAtLeast(interval)
             dropstackerBackoff = (dropstackerBackoff * 2).coerceAtMost(ceiling)
+        }
+        dropstackerNextScanTick = entity.tickCount + dropstackerBackoff
+    }
+
+    @WrapOperation(
+        method = ["tick"],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/world/entity/item/ItemEntity;discard()V",
+            ),
+        ],
+    )
+    private fun dropstackerRespectDespawnTicks(instance: ItemEntity, original: Operation<Void>) {
+        if (
+            !DropStackerConfig.enabled ||
+            instance.item.isEmpty ||
+            instance.age == StackLabel.INFINITE_LIFETIME ||
+            instance.age >= ItemLifespan.despawnTicks(instance)
+        ) {
+            original.call(instance)
+        }
+    }
+
+    @Inject(method = ["tick"], at = [At("TAIL")])
+    private fun dropstackerEnforceShortDespawn(ci: CallbackInfo) {
+        val entity = this as Any as ItemEntity
+        if (entity.level().isClientSide || !DropStackerConfig.enabled || !entity.isAlive) return
+        if (entity.age == StackLabel.INFINITE_LIFETIME) return
+        if (entity.age >= ItemLifespan.despawnTicks(entity)) {
+            entity.discard()
         }
     }
 
@@ -188,6 +258,23 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
     @Inject(method = ["mergeWithNeighbours"], at = [At("HEAD")], cancellable = true)
     private fun dropstackerOnMergeWithNeighbours(ci: CallbackInfo) {
         if (DropStackerConfig.enabled) ci.cancel()
+    }
+
+    @WrapOperation(
+        method = ["teleport"],
+        at = [
+            At(
+                value = "INVOKE",
+                target = "Lnet/minecraft/world/entity/item/ItemEntity;mergeWithNeighbours()V",
+            ),
+        ],
+    )
+    private fun dropstackerMergeAfterTeleport(instance: ItemEntity, original: Operation<Void>) {
+        if (DropStackerConfig.enabled) {
+            StackEngine.joinNeighbours(instance)
+        } else {
+            original.call(instance)
+        }
     }
 
     /** Widens vanilla's stack-size ceiling to the configured maximum, keeping every other guard. */
@@ -211,14 +298,7 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
         if (!Objects.equals(this.target, (other as ItemEntityAccessor).dropstacker_target())) return
 
         ci.cancel()
-
-        val max = StackEngine.effectiveMax(thisStack)
-        if (thisStack.count >= max) return
-        val taken = StackEngine.drain(entity, other, max - thisStack.count)
-        if (taken > 0) {
-            // New instance so the synched stack actually changes; also refreshes the label.
-            entity.item = thisStack.copyWithCount(thisStack.count + taken)
-        }
+        StackEngine.mergeInto(entity, other)
     }
 
     /** Players pick a pile up one vanilla stack per touch; see [StackEngine.withVanillaSizedPile]. */
@@ -237,10 +317,19 @@ abstract class ItemEntityMixin : ItemEntityAccessor {
     /** Writes a vanilla-valid copy of the stack, capped at 99. The live stack is untouched. */
     @ModifyArg(
         method = ["addAdditionalSaveData"],
+        slice = [
+            Slice(
+                from = At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/entity/item/ItemEntity;getItem()Lnet/minecraft/world/item/ItemStack;",
+                ),
+            ),
+        ],
         at = [
             At(
                 value = "INVOKE",
                 target = "Lnet/minecraft/world/level/storage/ValueOutput;store(Ljava/lang/String;Lcom/mojang/serialization/Codec;Ljava/lang/Object;)V",
+                ordinal = 0,
             ),
         ],
         index = 2,

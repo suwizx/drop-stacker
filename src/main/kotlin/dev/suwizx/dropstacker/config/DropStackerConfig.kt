@@ -4,7 +4,10 @@ import com.google.gson.GsonBuilder
 import dev.suwizx.dropstacker.stack.StackLabel
 import org.slf4j.LoggerFactory
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
 
 /**
  * How a receiving stack's despawn timer is affected when it absorbs a neighbour.
@@ -27,6 +30,9 @@ object DropStackerConfig {
 
     /** Vanilla `ItemEntity.LIFETIME`; used when [despawnTicks] is left unset. */
     const val VANILLA_LIFETIME: Int = 6000
+
+    /** Highest `Age` that survives vanilla's signed 16-bit NBT short without wrapping into `INFINITE_LIFETIME`. */
+    const val MAX_DESPAWN_TICKS: Int = Short.MAX_VALUE - 1
 
     /** Renders the label as it looked before label formats existed. */
     const val DEFAULT_LABEL_FORMAT: String = "&6[{countColor}×{count}{timer}&6]"
@@ -96,7 +102,7 @@ object DropStackerConfig {
             labelFormat = data.labelFormat ?: DEFAULT_LABEL_FORMAT
             timerFormat = data.timerFormat ?: DEFAULT_TIMER_FORMAT
             labelThroughWalls = data.labelThroughWalls ?: true
-            despawnTicks = (data.despawnTicks ?: VANILLA_LIFETIME).coerceAtLeast(1)
+            despawnTicks = (data.despawnTicks ?: VANILLA_LIFETIME).coerceIn(1, MAX_DESPAWN_TICKS)
             blacklist = data.blacklist ?: emptyList()
             whitelist = data.whitelist ?: emptyList()
             overrides = data.overrides ?: emptyMap()
@@ -117,10 +123,28 @@ object DropStackerConfig {
     }
 
     fun save() {
+        val target = configFile.toPath()
+        var temp: Path? = null
         try {
-            configFile.writeText(gson.toJson(snapshot()))
+            val parent = target.parent
+            if (parent != null) Files.createDirectories(parent)
+            temp = Files.createTempFile(parent, "drop-stacker-", ".tmp")
+            Files.writeString(temp, gson.toJson(snapshot()))
+            try {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+            temp = null
         } catch (e: Exception) {
             logger.error("Failed to save config.", e)
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp)
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 

@@ -4,7 +4,6 @@ import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.config.LabelMode
 import net.minecraft.ChatFormatting
 import net.minecraft.network.chat.Component
-import net.minecraft.network.chat.MutableComponent
 import net.minecraft.network.chat.Style
 import net.minecraft.network.chat.TextColor
 import net.minecraft.world.entity.item.ItemEntity
@@ -36,6 +35,33 @@ object StackLabel {
     /** Legacy codes that set a colour (and so reset formatting); the rest are formats. */
     private const val COLOR_CODES = "0123456789abcdef"
 
+    private val GREEN_STYLE: Style = Style.EMPTY.withColor(ChatFormatting.GREEN)
+    private val YELLOW_STYLE: Style = Style.EMPTY.withColor(ChatFormatting.YELLOW)
+    private val RED_STYLE: Style = Style.EMPTY.withColor(ChatFormatting.RED)
+
+    private sealed interface Token {
+        data class Literal(val text: String) : Token
+        data class Color(val style: Style) : Token
+        data class Format(val format: ChatFormatting) : Token
+        data object Reset : Token
+        data object Count : Token
+        data object Stacks : Token
+        data object CountColor : Token
+        data object Time : Token
+        data object TimerColor : Token
+        data object Timer : Token
+    }
+
+    private class CompiledFormats(
+        val labelFormat: String,
+        val timerFormat: String,
+        val labelTokens: Array<Token>,
+        val timerTokens: Array<Token>,
+    )
+
+    @Volatile
+    private var compiled: CompiledFormats? = null
+
     /** Bumped on every settings change, so labels built from an old format get rebuilt. */
     var generation: Int = 0
         private set
@@ -47,6 +73,7 @@ object StackLabel {
         generation++
         usesTimer = DropStackerConfig.showDespawnTimer &&
             TIMER_PLACEHOLDERS.any { DropStackerConfig.labelFormat.contains(it) }
+        compiled = compilePair(DropStackerConfig.labelFormat, DropStackerConfig.timerFormat)
     }
 
     /** Whether labels change every second and so need the periodic refresh. */
@@ -66,7 +93,7 @@ object StackLabel {
             !usesTimer -> -1L
             entity.age <= INFINITE_LIFETIME -> -2L
             else -> {
-                val remaining = DropStackerConfig.despawnTicks - entity.age
+                val remaining = ItemLifespan.despawnTicks(entity) - entity.age
                 if (remaining > 0) (remaining / 20).toLong() else -1L
             }
         }
@@ -84,49 +111,157 @@ object StackLabel {
     fun build(entity: ItemEntity, count: Int): Component? {
         if (!shouldLabel(entity, count)) return null
 
-        val countColor = when {
-            count >= DropStackerConfig.countHighThreshold -> "&c"
-            count >= DropStackerConfig.countLowThreshold -> "&e"
-            else -> "&a"
+        val countStyle = when {
+            count >= DropStackerConfig.countHighThreshold -> RED_STYLE
+            count >= DropStackerConfig.countLowThreshold -> YELLOW_STYLE
+            else -> GREEN_STYLE
         }
         val maxStackSize = entity.item.maxStackSize.coerceAtLeast(1)
         val stacks = (count + maxStackSize - 1) / maxStackSize
 
-        var time = ""
-        var timerColor = ""
+        var time: String? = null
+        var timerStyle: Style? = null
         if (DropStackerConfig.showDespawnTimer) {
             if (entity.age <= INFINITE_LIFETIME) {
                 time = "∞"
-                timerColor = "&a"
+                timerStyle = GREEN_STYLE
             } else {
-                val remainingTicks = DropStackerConfig.despawnTicks - entity.age
+                val remainingTicks = ItemLifespan.despawnTicks(entity) - entity.age
                 if (remainingTicks > 0) {
                     val totalSeconds = remainingTicks / 20
-                    time = "${totalSeconds / 60}:${(totalSeconds % 60).toString().padStart(2, '0')}"
-                    timerColor = when {
-                        remainingTicks < 600 -> "&c"
-                        remainingTicks < 2400 -> "&e"
-                        else -> "&a"
+                    val mins = totalSeconds / 60
+                    val secs = totalSeconds % 60
+                    time = if (secs < 10) "$mins:0$secs" else "$mins:$secs"
+                    timerStyle = when {
+                        remainingTicks < 600 -> RED_STYLE
+                        remainingTicks < 2400 -> YELLOW_STYLE
+                        else -> GREEN_STYLE
                     }
                 }
             }
         }
 
-        val values = mapOf(
-            "{count}" to count.toString(),
-            "{stacks}" to stacks.toString(),
-            "{countColor}" to countColor,
-            "{time}" to time,
-            "{timerColor}" to timerColor,
-        )
-        val timer = if (time.isEmpty()) "" else fill(DropStackerConfig.timerFormat, values)
-        return parse(fill(DropStackerConfig.labelFormat, values + ("{timer}" to timer)))
+        val formats = activeFormats()
+        val root = Component.empty()
+        val countText = count.toString()
+        val stacksText = stacks.toString()
+
+        var style = Style.EMPTY
+        fun emit(tokens: Array<Token>) {
+            for (token in tokens) {
+                when (token) {
+                    is Token.Literal -> root.append(Component.literal(token.text).withStyle(style))
+                    is Token.Color -> style = token.style
+                    is Token.Format -> style = style.applyFormat(token.format)
+                    Token.Reset -> style = Style.EMPTY
+                    Token.Count -> root.append(Component.literal(countText).withStyle(style))
+                    Token.Stacks -> root.append(Component.literal(stacksText).withStyle(style))
+                    Token.CountColor -> style = countStyle
+                    Token.Time -> if (time != null) root.append(Component.literal(time).withStyle(style))
+                    Token.TimerColor -> if (timerStyle != null) style = timerStyle
+                    Token.Timer -> if (time != null) emit(formats.timerTokens)
+                }
+            }
+        }
+
+        emit(formats.labelTokens)
+        return root
     }
 
-    private fun fill(format: String, values: Map<String, String>): String {
-        var text = format
-        for ((placeholder, value) in values) text = text.replace(placeholder, value)
-        return text
+    private fun activeFormats(): CompiledFormats {
+        val labelFmt = DropStackerConfig.labelFormat
+        val timerFmt = DropStackerConfig.timerFormat
+        val cached = compiled
+        if (cached != null && cached.labelFormat == labelFmt && cached.timerFormat == timerFmt) {
+            return cached
+        }
+        return compilePair(labelFmt, timerFmt).also { compiled = it }
+    }
+
+    private fun compilePair(labelFormat: String, timerFormat: String): CompiledFormats = CompiledFormats(
+        labelFormat = labelFormat,
+        timerFormat = timerFormat,
+        labelTokens = compile(labelFormat, allowTimer = true),
+        timerTokens = compile(timerFormat, allowTimer = false),
+    )
+
+    private fun compile(format: String, allowTimer: Boolean): Array<Token> {
+        val tokens = ArrayList<Token>()
+        val literal = StringBuilder()
+
+        fun flush() {
+            if (literal.isNotEmpty()) {
+                tokens.add(Token.Literal(literal.toString()))
+                literal.setLength(0)
+            }
+        }
+
+        var i = 0
+        while (i < format.length) {
+            val c = format[i]
+            if (c == '{') {
+                val end = format.indexOf('}', i + 1)
+                if (end != -1) {
+                    val placeholder = when (format.substring(i, end + 1)) {
+                        "{count}" -> Token.Count
+                        "{stacks}" -> Token.Stacks
+                        "{countColor}" -> Token.CountColor
+                        "{time}" -> Token.Time
+                        "{timerColor}" -> Token.TimerColor
+                        "{timer}" -> if (allowTimer) Token.Timer else null
+                        else -> null
+                    }
+                    if (placeholder != null) {
+                        flush()
+                        tokens.add(placeholder)
+                        i = end + 1
+                        continue
+                    }
+                }
+            }
+
+            if (c != '&' || i + 1 >= format.length) {
+                literal.append(c)
+                i++
+                continue
+            }
+
+            val code = format[i + 1]
+            if (code == '&') {
+                literal.append('&')
+                i += 2
+                continue
+            }
+            if (code == '#' && i + 8 <= format.length) {
+                val digits = format.substring(i + 2, i + 8)
+                // `toIntOrNull(16)` alone also accepts a sign, which is not a colour.
+                val rgb = if (digits.all { it.digitToIntOrNull(16) != null }) digits.toInt(16) else null
+                if (rgb != null) {
+                    flush()
+                    tokens.add(Token.Color(Style.EMPTY.withColor(TextColor.fromRgb(rgb))))
+                    i += 8
+                    continue
+                }
+            }
+
+            val chatFormat = ChatFormatting.getByCode(code)
+            if (chatFormat == null) {
+                literal.append(c)
+                i++
+                continue
+            }
+            flush()
+            tokens.add(
+                when {
+                    chatFormat == ChatFormatting.RESET -> Token.Reset
+                    code.lowercaseChar() in COLOR_CODES -> Token.Color(Style.EMPTY.withColor(chatFormat))
+                    else -> Token.Format(chatFormat)
+                },
+            )
+            i += 2
+        }
+        flush()
+        return tokens.toTypedArray()
     }
 
     /**
@@ -135,58 +270,21 @@ object StackLabel {
      */
     fun parse(text: String): Component {
         val root = Component.empty()
-        val segment = StringBuilder()
         var style = Style.EMPTY
-
-        fun flush() {
-            if (segment.isNotEmpty()) {
-                root.append(Component.literal(segment.toString()).withStyle(style))
-                segment.setLength(0)
+        for (token in compile(text, allowTimer = false)) {
+            when (token) {
+                is Token.Literal -> root.append(Component.literal(token.text).withStyle(style))
+                is Token.Color -> style = token.style
+                is Token.Format -> style = style.applyFormat(token.format)
+                Token.Reset -> style = Style.EMPTY
+                Token.Count -> root.append(Component.literal("{count}").withStyle(style))
+                Token.Stacks -> root.append(Component.literal("{stacks}").withStyle(style))
+                Token.CountColor -> root.append(Component.literal("{countColor}").withStyle(style))
+                Token.Time -> root.append(Component.literal("{time}").withStyle(style))
+                Token.TimerColor -> root.append(Component.literal("{timerColor}").withStyle(style))
+                Token.Timer -> root.append(Component.literal("{timer}").withStyle(style))
             }
         }
-
-        var i = 0
-        while (i < text.length) {
-            val c = text[i]
-            if (c != '&' || i + 1 >= text.length) {
-                segment.append(c)
-                i++
-                continue
-            }
-
-            val code = text[i + 1]
-            if (code == '&') {
-                segment.append('&')
-                i += 2
-                continue
-            }
-            if (code == '#' && i + 8 <= text.length) {
-                val digits = text.substring(i + 2, i + 8)
-                // `toIntOrNull(16)` alone also accepts a sign, which is not a colour.
-                val rgb = if (digits.all { it.digitToIntOrNull(16) != null }) digits.toInt(16) else null
-                if (rgb != null) {
-                    flush()
-                    style = Style.EMPTY.withColor(TextColor.fromRgb(rgb))
-                    i += 8
-                    continue
-                }
-            }
-
-            val format = ChatFormatting.getByCode(code)
-            if (format == null) {
-                segment.append(c)
-                i++
-                continue
-            }
-            flush()
-            style = when {
-                format == ChatFormatting.RESET -> Style.EMPTY
-                code.lowercaseChar() in COLOR_CODES -> Style.EMPTY.withColor(format)
-                else -> style.applyFormat(format)
-            }
-            i += 2
-        }
-        flush()
-        return root as MutableComponent
+        return root
     }
 }

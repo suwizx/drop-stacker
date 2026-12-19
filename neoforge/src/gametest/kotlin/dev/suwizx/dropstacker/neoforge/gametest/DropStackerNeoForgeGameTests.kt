@@ -1,5 +1,6 @@
 package dev.suwizx.dropstacker.neoforge.gametest
 
+import dev.suwizx.dropstacker.accessor.ItemEntityAccessor
 import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.config.ItemRules
 import dev.suwizx.dropstacker.gametest.DropStackerGameTests
@@ -33,6 +34,7 @@ class DropStackerNeoForgeGameTests(modBus: IEventBus) {
     private val merge = functions.register("two_cobblestone_drops_merge") { -> Consumer<GameTestHelper>(::twoDropsMerge) }
     private val command = functions.register("dropstacker_command_runs") { -> Consumer<GameTestHelper>(::commandRuns) }
     private val reload = functions.register("reload_refreshes_item_rules") { -> Consumer<GameTestHelper>(::reloadRefreshesItemRules) }
+    private val customLifespan = functions.register("custom_lifespan_matches_label_and_despawn") { -> Consumer<GameTestHelper>(::customLifespanMatchesLabelAndDespawn) }
 
     /** Every @GameTest in the shared Fabric suite, keyed by its method name in snake case. */
     private val shared = DropStackerGameTests::class.java.declaredMethods
@@ -58,6 +60,7 @@ class DropStackerNeoForgeGameTests(modBus: IEventBus) {
             e.registerTest(id("two_cobblestone_drops_merge"), FunctionGameTestInstance(merge.key!!, data))
             e.registerTest(id("dropstacker_command_runs"), FunctionGameTestInstance(command.key!!, data))
             e.registerTest(id("reload_refreshes_item_rules"), FunctionGameTestInstance(reload.key!!, TestData(env, id("empty"), 400, 0, true)))
+            e.registerTest(id("custom_lifespan_matches_label_and_despawn"), FunctionGameTestInstance(customLifespan.key!!, data))
             // Fabric's @GameTest defaults: an empty structure, 20 ticks, required.
             val sharedData = TestData(env, id("empty"), 20, 0, true)
             shared.forEach { e.registerTest(it.id, FunctionGameTestInstance(it.key!!, sharedData)) }
@@ -102,6 +105,21 @@ class DropStackerNeoForgeGameTests(modBus: IEventBus) {
             DropStackerConfig.blacklist = saved
             ItemRules.invalidate()
         }
+    }
+
+    private fun customLifespanMatchesLabelAndDespawn(helper: GameTestHelper) {
+        val pos = helper.absoluteVec(Vec3(2.5, 2.0, 2.5))
+        val entity = ItemEntity(helper.level, pos.x, pos.y, pos.z, ItemStack(Items.DIAMOND, 10), 0.0, 0.0, 0.0)
+        entity.lifespan = 12000
+        helper.level.addFreshEntity(entity)
+        (entity as ItemEntityAccessor).dropstacker_refreshLabel()
+        val label = entity.customName?.string ?: ""
+        helper.assertTrue(label.contains("10:00"), "label should reflect NeoForge lifespan=12000 (10:00), got '$label'")
+        (entity as ItemEntityAccessor).dropstacker_setAge(5999)
+        entity.tick()
+        helper.assertTrue(entity.isAlive && !entity.isRemoved, "custom lifespan=12000 item should survive age 6000")
+        entity.discard()
+        helper.succeed()
     }
 
     private fun spawn(helper: GameTestHelper, relative: Vec3, count: Int) {

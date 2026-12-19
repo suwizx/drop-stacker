@@ -1,5 +1,7 @@
 package dev.suwizx.dropstacker.gametest
 
+import dev.suwizx.dropstacker.accessor.ItemEntityAccessor
+import dev.suwizx.dropstacker.config.AgeInheritance
 import dev.suwizx.dropstacker.config.DropStackerConfig
 import dev.suwizx.dropstacker.config.LabelMode
 import dev.suwizx.dropstacker.stack.LabelVisibility
@@ -22,6 +24,7 @@ import net.minecraft.server.level.ServerLevel
 import net.minecraft.server.permissions.LevelBasedPermissionSet
 import net.minecraft.util.ProblemReporter
 import net.minecraft.world.SimpleContainer
+import net.minecraft.world.entity.Entity
 import net.minecraft.world.entity.EntityTypes
 import net.minecraft.world.entity.UpdateInterval
 import net.minecraft.world.entity.EquipmentSlot
@@ -33,6 +36,7 @@ import net.minecraft.world.item.Items
 import net.minecraft.world.level.GameType
 import net.minecraft.world.level.block.Blocks
 import net.minecraft.world.level.block.entity.HopperBlockEntity
+import net.minecraft.world.level.portal.TeleportTransition
 import net.minecraft.world.level.storage.TagValueInput
 import net.minecraft.world.level.storage.TagValueOutput
 import net.minecraft.world.phys.Vec3
@@ -116,43 +120,210 @@ class DropStackerGameTests {
         helper.succeed()
     }
 
-    /** Once landed, the thrown drop joins the pile, and the pile stays where it is. */
     @GameTest
     fun landedItemJoinsTheBiggerPile(helper: GameTestHelper) {
         val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
-        val pilePos = pile.position()
         val thrown = thrownItem(helper, Vec3(4.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 1))
+        val thrownPos = thrown.position()
+        val thrownVel = thrown.deltaMovement
         helper.level.addFreshEntity(thrown)
         thrown.setOnGround(true)
 
         StackEngine.absorbNeighbours(thrown)
         helper.assertTrue(!thrown.isAlive, "the landed drop should have joined the pile")
         helper.assertTrue(pile.isAlive && pile.item.count == 101, "the pile should hold 101, got ${pile.item.count}")
-        helper.assertTrue(pile.position() == pilePos, "the pile must not move to the small drop")
+        helper.assertTrue(pile.position() == thrownPos, "the surviving pile should move to the newer landed drop, got ${pile.position()} != $thrownPos")
+        helper.assertTrue(pile.deltaMovement == thrownVel, "the surviving pile should inherit velocity, got ${pile.deltaMovement} != $thrownVel")
+        helper.assertTrue(pile.onGround(), "the surviving pile should inherit onGround state")
         pile.discard()
         helper.succeed()
     }
 
-    /** A small item scanning first must not pull a big pile over to itself. */
     @GameTest
-    fun smallItemDoesNotPullBigPile(helper: GameTestHelper) {
-        // Spawned without merge-on-spawn, as if both had been loaded from disk, then the small one scans first.
-        DropStackerConfig.mergeOnSpawn = false
-        val pile: ItemEntity
-        val small: ItemEntity
-        try {
-            pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
-            small = spawnPile(helper, Vec3(5.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 5))
-        } finally {
-            DropStackerConfig.mergeOnSpawn = true
-        }
-        val pilePos = pile.position()
+    fun bigPileSurvivesAndMovesToNewerSmallItem(helper: GameTestHelper) = withConfig({
+        mergeOnSpawn = false
+    }) {
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
+        val small = spawnPile(helper, Vec3(5.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 5))
+        val smallPos = small.position()
         StackEngine.absorbNeighbours(small)
 
-        helper.assertTrue(pile.position() == pilePos, "the big pile must not move")
-        helper.assertTrue(pile.isAlive && pile.item.count == 105, "the big pile should take the small one in, got ${pile.item.count}")
+        helper.assertTrue(pile.isAlive && pile.item.count == 105, "the big pile should remain the survivor with 105, got ${pile.item.count}")
         helper.assertTrue(!small.isAlive, "the small item should be gone")
+        helper.assertTrue(pile.position() == smallPos, "the surviving pile should move to the newer small item, got ${pile.position()} != $smallPos")
         pile.discard()
+        helper.succeed()
+    }
+
+    /**
+     * Merge-on-spawn moves the existing pile to each newly spawned drop (inheriting velocity and
+     * ground state) while keeping the existing pile alive and leaving the discarded drop's count
+     * intact for Ledger.
+     */
+    @GameTest
+    fun mergeOnSpawnMovesPileToNewestDrop(helper: GameTestHelper) {
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 40))
+
+        val drop1Pos = helper.absoluteVec(Vec3(4.5, 2.0, 2.5))
+        val drop1Vel = Vec3(0.2, 0.15, -0.05)
+        val drop1 = ItemEntity(helper.level, drop1Pos.x, drop1Pos.y, drop1Pos.z, ItemStack(Items.DIAMOND, 30), drop1Vel.x, drop1Vel.y, drop1Vel.z)
+        drop1.setOnGround(false)
+        helper.level.addFreshEntity(drop1)
+
+        helper.assertTrue(pile.isAlive && pile.item.count == 70, "existing pile should hold 70, got ${pile.item.count}")
+        helper.assertTrue(drop1.isRemoved && drop1.item.count == 30, "first drop should be discarded with its original count 30, got ${drop1.item.count}")
+        helper.assertTrue(pile.position() == drop1Pos, "pile should move to first drop, got ${pile.position()} != $drop1Pos")
+        helper.assertTrue(pile.deltaMovement == drop1Vel, "pile should inherit first drop velocity, got ${pile.deltaMovement} != $drop1Vel")
+        helper.assertTrue(!pile.onGround(), "pile should inherit first drop onGround=false")
+
+        val drop2Pos = helper.absoluteVec(Vec3(3.5, 2.5, 4.5))
+        val drop2Vel = Vec3(0.0, 0.0, 0.1)
+        val drop2 = ItemEntity(helper.level, drop2Pos.x, drop2Pos.y, drop2Pos.z, ItemStack(Items.DIAMOND, 20), drop2Vel.x, drop2Vel.y, drop2Vel.z)
+        drop2.setOnGround(true)
+        helper.level.addFreshEntity(drop2)
+
+        helper.assertTrue(pile.isAlive && pile.item.count == 90, "existing pile should hold 90, got ${pile.item.count}")
+        helper.assertTrue(drop2.isRemoved && drop2.item.count == 20, "second drop should be discarded with its original count 20, got ${drop2.item.count}")
+        helper.assertTrue(pile.position() == drop2Pos, "pile should move to second drop, got ${pile.position()} != $drop2Pos")
+        helper.assertTrue(pile.deltaMovement == drop2Vel, "pile should inherit second drop velocity, got ${pile.deltaMovement} != $drop2Vel")
+        helper.assertTrue(pile.onGround(), "pile should inherit second drop onGround=true")
+
+        pile.discard()
+        helper.succeed()
+    }
+
+    @GameTest
+    fun periodicScanMovesPileToNewestItemAcrossAges(helper: GameTestHelper) = withConfig({
+        mergeOnSpawn = false
+        ageInheritance = AgeInheritance.OLDEST
+    }) {
+        fun runScenario(scanOldestFirst: Boolean) {
+            val biggest = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
+            val oldest = spawnPile(helper, Vec3(3.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+            val newestPos = helper.absoluteVec(Vec3(4.5, 2.0, 3.5))
+            val newestVel = Vec3(0.2, 0.1, 0.0)
+            val newest = ItemEntity(helper.level, newestPos.x, newestPos.y, newestPos.z, ItemStack(Items.DIAMOND, 5), newestVel.x, newestVel.y, newestVel.z)
+            newest.setOnGround(true)
+            helper.level.addFreshEntity(newest)
+            val middle = spawnPile(helper, Vec3(2.5, 2.0, 4.5), ItemStack(Items.DIAMOND, 20))
+
+            (biggest as ItemEntityAccessor).dropstacker_setAge(200)
+            (oldest as ItemEntityAccessor).dropstacker_setAge(500)
+            (newest as ItemEntityAccessor).dropstacker_setAge(50)
+            (middle as ItemEntityAccessor).dropstacker_setAge(100)
+
+            StackEngine.absorbNeighbours(if (scanOldestFirst) oldest else biggest)
+
+            helper.assertTrue(biggest.isAlive && biggest.item.count == 135, "biggest pile should survive with 135, got ${biggest.item.count}")
+            helper.assertTrue(!oldest.isAlive && !newest.isAlive && !middle.isAlive, "all other drops should be absorbed")
+            helper.assertTrue(biggest.position() == newestPos, "surviving pile should move to newest drop, got ${biggest.position()} != $newestPos")
+            helper.assertTrue(biggest.deltaMovement == newestVel, "surviving pile should inherit newest velocity, got ${biggest.deltaMovement} != $newestVel")
+            helper.assertTrue(biggest.onGround(), "surviving pile should inherit newest onGround")
+            helper.assertTrue(biggest.age == 500, "OLDEST inheritance should still set age to 500, got ${biggest.age}")
+            biggest.discard()
+        }
+
+        runScenario(scanOldestFirst = true)
+        runScenario(scanOldestFirst = false)
+        helper.succeed()
+    }
+
+    @GameTest
+    fun olderItemScanningFirstDoesNotMoveNewerPile(helper: GameTestHelper) = withConfig({
+        mergeOnSpawn = false
+    }) {
+        val olderPos = helper.absoluteVec(Vec3(2.5, 2.0, 2.5))
+        val older = ItemEntity(helper.level, olderPos.x, olderPos.y, olderPos.z, ItemStack(Items.DIAMOND, 5), 0.3, 0.0, 0.0)
+        older.setOnGround(true)
+        helper.level.addFreshEntity(older)
+
+        val newerPos = helper.absoluteVec(Vec3(5.5, 2.0, 2.5))
+        val newerVel = Vec3(0.0, 0.1, 0.2)
+        val newerPile = ItemEntity(helper.level, newerPos.x, newerPos.y, newerPos.z, ItemStack(Items.DIAMOND, 100), newerVel.x, newerVel.y, newerVel.z)
+        newerPile.setOnGround(false)
+        helper.level.addFreshEntity(newerPile)
+
+        (older as ItemEntityAccessor).dropstacker_setAge(300)
+        (newerPile as ItemEntityAccessor).dropstacker_setAge(20)
+
+        StackEngine.absorbNeighbours(older)
+
+        helper.assertTrue(newerPile.isAlive && newerPile.item.count == 105, "newer pile should survive with 105, got ${newerPile.item.count}")
+        helper.assertTrue(!older.isAlive, "older item should be absorbed")
+        helper.assertTrue(newerPile.position() == newerPos, "newer pile must not move to older item, got ${newerPile.position()} != $newerPos")
+        helper.assertTrue(newerPile.deltaMovement == newerVel, "newer pile velocity must stay unchanged")
+        helper.assertTrue(!newerPile.onGround(), "newer pile onGround must stay unchanged")
+        newerPile.discard()
+        helper.succeed()
+    }
+
+    @GameTest
+    fun unmergedNewerItemDoesNotMovePile(helper: GameTestHelper) = withConfig({
+        maxStackSize = 100
+    }) {
+        val fullPile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
+        val fullPos = fullPile.position()
+        val extra = spawnPile(helper, Vec3(4.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+        StackEngine.absorbNeighbours(extra)
+        StackEngine.absorbNeighbours(fullPile)
+
+        helper.assertTrue(fullPile.position() == fullPos, "a full pile must not move to an unmerged drop, got ${fullPile.position()} != $fullPos")
+        helper.assertTrue(fullPile.item.count == 100 && extra.isAlive && extra.item.count == 10, "no items should merge past maxStackSize")
+        fullPile.discard()
+        extra.discard()
+
+        DropStackerConfig.mergeOnSpawn = false
+        val partial = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 60))
+        val filler = spawnPile(helper, Vec3(3.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 40))
+        val newest = spawnPile(helper, Vec3(4.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+        val fillerPos = filler.position()
+        val newestPos = newest.position()
+        (partial as ItemEntityAccessor).dropstacker_setAge(300)
+        (filler as ItemEntityAccessor).dropstacker_setAge(200)
+        (newest as ItemEntityAccessor).dropstacker_setAge(10)
+
+        StackEngine.absorbNeighbours(partial)
+
+        helper.assertTrue(partial.item.count == 100, "pile should fill to maxStackSize=100, got ${partial.item.count}")
+        if (newest.isAlive && newest.item.count == 10) {
+            helper.assertTrue(partial.position() == fillerPos, "skipped newer item must not pull the pile, got ${partial.position()} != $fillerPos")
+        } else {
+            helper.assertTrue(partial.position() == newestPos, "merged newer item should pull the pile, got ${partial.position()} != $newestPos")
+        }
+        aliveItems(helper).forEach { it.discard() }
+        helper.succeed()
+    }
+
+    @GameTest
+    fun tryToMergeMovesToNewerItemOnlyWhenMerged(helper: GameTestHelper) = withConfig({
+        mergeOnSpawn = false
+        maxStackSize = 100
+        ageInheritance = AgeInheritance.OLDEST
+    }) {
+        val receiver = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 50))
+        val newer = spawnPile(helper, Vec3(4.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 30))
+        val older = spawnPile(helper, Vec3(5.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 20))
+        val cappedOut = spawnPile(helper, Vec3(6.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+        val newerPos = newer.position()
+
+        (receiver as ItemEntityAccessor).dropstacker_setAge(200)
+        (newer as ItemEntityAccessor).dropstacker_setAge(50)
+        (older as ItemEntityAccessor).dropstacker_setAge(400)
+        (cappedOut as ItemEntityAccessor).dropstacker_setAge(1)
+
+        TRY_TO_MERGE.invoke(receiver, newer)
+        helper.assertTrue(receiver.item.count == 80 && !newer.isAlive, "receiver should merge newer item to 80")
+        helper.assertTrue(receiver.position() == newerPos, "tryToMerge should move receiver to newer item, got ${receiver.position()} != $newerPos")
+
+        TRY_TO_MERGE.invoke(receiver, older)
+        helper.assertTrue(receiver.item.count == 100 && !older.isAlive, "receiver should merge older item to 100")
+        helper.assertTrue(receiver.position() == newerPos, "tryToMerge must not move receiver to older item, got ${receiver.position()} != $newerPos")
+
+        TRY_TO_MERGE.invoke(receiver, cappedOut)
+        helper.assertTrue(receiver.item.count == 100 && cappedOut.isAlive && cappedOut.item.count == 10, "capped receiver must not merge")
+        helper.assertTrue(receiver.position() == newerPos, "unmerged newer item must not move capped receiver, got ${receiver.position()} != $newerPos")
+
+        aliveItems(helper).forEach { it.discard() }
         helper.succeed()
     }
 
@@ -259,6 +430,83 @@ class DropStackerGameTests {
         helper.assertTrue(held.count <= held.maxStackSize, "dolphin holds an oversized stack: $held")
         helper.assertTrue(held.count + onGround == 200, "items lost: ${held.count} held + $onGround on ground != 200")
         dolphin.discard()
+        helper.succeed()
+    }
+
+    @GameTest
+    fun zombieTakesAtMostOneStackAndSavesCleanly(helper: GameTestHelper) {
+        val zombie = helper.spawn(EntityTypes.ZOMBIE, Vec3(2.5, 2.0, 2.5))
+        zombie.setCanPickUpLoot(true)
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.COBBLESTONE, 200))
+
+        PICK_UP_ITEM.invoke(zombie, helper.level, pile)
+
+        val held = zombie.getItemBySlot(EquipmentSlot.MAINHAND)
+        val onGround = aliveItems(helper).sumOf { it.item.count }
+        helper.assertTrue(held.count <= held.maxStackSize, "zombie holds an oversized stack: $held")
+        helper.assertTrue(held.count + onGround == 200, "items lost: ${held.count} held + $onGround on ground != 200")
+        val problems = ProblemReporter.Collector()
+        zombie.saveWithoutId(TagValueOutput.createWithContext(problems, helper.level.registryAccess()))
+        helper.assertTrue(!problems.hasAnyProblems(), "zombie save failed: ${problems.treeReport}")
+        zombie.discard()
+        aliveItems(helper).forEach { it.discard() }
+        helper.succeed()
+    }
+
+    @GameTest
+    fun villagerPartialPickupSyncsLabelAndCount(helper: GameTestHelper) = withConfig({
+        showDespawnTimer = false
+    }) {
+        val villager = helper.spawn(EntityTypes.VILLAGER, Vec3(2.5, 2.0, 2.5))
+        val inv = villager.inventory
+        for (slot in 0 until inv.containerSize - 1) inv.setItem(slot, ItemStack(Items.DIRT, 64))
+        inv.setItem(inv.containerSize - 1, ItemStack(Items.WHEAT_SEEDS, 40))
+
+        val smallPile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.WHEAT_SEEDS, 40))
+        PICK_UP_ITEM.invoke(villager, helper.level, smallPile)
+        helper.assertTrue(smallPile.isAlive && smallPile.item.count == 16, "expected 16 remaining, got ${smallPile.item.count}")
+        helper.assertTrue(smallPile.customName?.string?.contains("16") == true, "label should update to 16, got '${smallPile.customName?.string}'")
+        smallPile.discard()
+
+        inv.setItem(inv.containerSize - 1, ItemStack(Items.WHEAT_SEEDS, 40))
+        val bigPile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.WHEAT_SEEDS, 200))
+        PICK_UP_ITEM.invoke(villager, helper.level, bigPile)
+        helper.assertTrue(bigPile.isAlive && bigPile.item.count == 176, "expected 176 remaining, got ${bigPile.item.count}")
+        helper.assertTrue(bigPile.customName?.string?.contains("176") == true, "label should update to 176, got '${bigPile.customName?.string}'")
+        bigPile.discard()
+        villager.discard()
+        helper.succeed()
+    }
+
+    @GameTest
+    fun foxDoesNotSpawnOversizedRemainder(helper: GameTestHelper) {
+        val fox = helper.spawn(EntityTypes.FOX, Vec3(2.5, 2.0, 2.5))
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.SWEET_BERRIES, 200))
+
+        PICK_UP_ITEM.invoke(fox, helper.level, pile)
+
+        val held = fox.getItemBySlot(EquipmentSlot.MAINHAND)
+        val onGround = aliveItems(helper).sumOf { it.item.count }
+        helper.assertTrue(held.count == 1, "fox should hold 1 berry, got $held")
+        helper.assertTrue(held.count + onGround == 200, "items lost: ${held.count} held + $onGround on ground != 200")
+        helper.assertTrue(pile.isAlive, "original pile should stay alive instead of being discarded and re-dropped oversized")
+        fox.discard()
+        aliveItems(helper).forEach { it.discard() }
+        helper.succeed()
+    }
+
+    @GameTest
+    fun removeDiscardedKeepsCollectingPileAlive(helper: GameTestHelper) {
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.COBBLESTONE, 200))
+        val idBefore = pile.id
+
+        StackEngine.withVanillaSizedPile(pile) {
+            pile.remove(Entity.RemovalReason.DISCARDED)
+        }
+
+        helper.assertTrue(pile.isAlive && !pile.isRemoved && pile.id == idBefore, "pile should remain the same alive entity")
+        helper.assertTrue(pile.item.count == 136, "overflow 136 should stay on the same entity, got ${pile.item.count}")
+        pile.discard()
         helper.succeed()
     }
 
@@ -449,13 +697,276 @@ class DropStackerGameTests {
         labelThroughWalls = false
     }) {
         val labelled = pile(helper, 200)
-        val sent = LabelVisibility.withDiscreteFlag(labelled, labelled.entityData.nonDefaultValues!!)
+        val sent = LabelVisibility.applyDiscreteFlag(labelled, labelled.entityData.nonDefaultValues!!)
         val flags = sent.single { it.id() == 0 }.value() as Byte
         helper.assertTrue(flags.toInt() and LabelVisibility.DISCRETE_FLAG_MASK != 0, "labelled pile should be sent as discrete, flags $flags")
 
         DropStackerConfig.labelThroughWalls = true
-        val unchanged = LabelVisibility.withDiscreteFlag(labelled, labelled.entityData.nonDefaultValues!!)
-        helper.assertTrue(unchanged.none { it.id() == 0 }, "nothing should change while labels may show through walls")
+        val pairingBeforeBroadcast = LabelVisibility.applyDiscreteFlag(labelled, labelled.entityData.nonDefaultValues!!, broadcast = false)
+        helper.assertTrue(pairingBeforeBroadcast.none { it.id() == 0 }, "per-viewer pairing must not prematurely clear broadcast state")
+        val cleared = LabelVisibility.applyDiscreteFlag(labelled, labelled.entityData.nonDefaultValues!!, broadcast = true)
+        val clearedFlags = cleared.singleOrNull { it.id() == 0 }?.value() as? Byte
+        helper.assertTrue(
+            clearedFlags != null && clearedFlags.toInt() and LabelVisibility.DISCRETE_FLAG_MASK == 0,
+            "turning labelThroughWalls back on should clear the discrete flag on broadcast, got $clearedFlags",
+        )
+        val unchanged = LabelVisibility.applyDiscreteFlag(labelled, labelled.entityData.nonDefaultValues!!, broadcast = true)
+        helper.assertTrue(unchanged.none { it.id() == 0 }, "nothing should change once the discrete flag is cleared")
+        helper.succeed()
+    }
+
+    @GameTest
+    fun disabledModDoesNotLabelNewItems(helper: GameTestHelper) = withConfig({
+        enabled = true
+    }) {
+        val existing = pile(helper, 200)
+        helper.assertTrue(existing.customName != null, "enabled mod should label existing pile")
+
+        DropStackerConfig.enabled = false
+        val drop = pile(helper, 200)
+        helper.assertTrue(drop.customName == null, "disabled mod must not label new items, got '${drop.customName?.string}'")
+
+        existing.item = existing.item.copyWithCount(8)
+        helper.assertTrue(existing.customName == null, "disabled mod should clear stale Drop Stacker label on update, got '${existing.customName?.string}'")
+        helper.succeed()
+    }
+
+    @GameTest
+    fun foreignNamedItemIsNotHiddenBehindWalls(helper: GameTestHelper) = withConfig({
+        labelThroughWalls = false
+    }) {
+        val named = pile(helper, 20)
+        named.customName = Component.literal("Shop")
+        val sent = LabelVisibility.applyDiscreteFlag(named, named.entityData.nonDefaultValues!!)
+        helper.assertTrue(sent.none { it.id() == 0 }, "foreign-named item must not receive the discrete flag")
+        helper.succeed()
+    }
+
+    @GameTest
+    fun discreteFlagClearsWhenLabelIsRemoved(helper: GameTestHelper) = withConfig({
+        labelThroughWalls = false
+        labelMode = LabelMode.OVERSIZED_ONLY
+    }) {
+        val entity = pile(helper, 200)
+        val sent = mutableListOf<Packet<*>>()
+        val synchronizer = object : ServerEntity.Synchronizer {
+            override fun sendToTrackingPlayers(packet: Packet<in net.minecraft.network.protocol.game.ClientGamePacketListener>) {
+                sent += packet
+            }
+
+            override fun sendToTrackingPlayersAndSelf(packet: Packet<in net.minecraft.network.protocol.game.ClientGamePacketListener>) {
+                sent += packet
+            }
+
+            override fun sendToTrackingPlayersFiltered(
+                packet: Packet<in net.minecraft.network.protocol.game.ClientGamePacketListener>,
+                filter: java.util.function.Predicate<net.minecraft.server.level.ServerPlayer>,
+            ) {
+                sent += packet
+            }
+        }
+        val tracker = ServerEntity(helper.level, entity, UpdateInterval.periodic(1), false, synchronizer)
+
+        tracker.sendPairingData(helper.makeMockServerPlayerInLevel()) { sent += it }
+        helper.assertTrue(isDiscrete(sent), "oversized pile should start discrete")
+
+        sent.clear()
+        entity.item = entity.item.copyWithCount(10)
+        tracker.sendChanges()
+        val flags = sent.filterIsInstance<ClientboundSetEntityDataPacket>()
+            .flatMap { it.packedItems() }
+            .firstOrNull { it.id() == 0 }
+            ?.value() as? Byte
+        helper.assertTrue(
+            flags != null && flags.toInt() and LabelVisibility.DISCRETE_FLAG_MASK == 0,
+            "removing the label should send shared flags clearing the discrete bit, got $flags",
+        )
+        helper.succeed()
+    }
+
+    @GameTest
+    fun despawnTicksControlsActualDespawn(helper: GameTestHelper) = withConfig({
+        despawnTicks = 100
+    }) {
+        val shortLived = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+        (shortLived as ItemEntityAccessor).dropstacker_setAge(99)
+        shortLived.tick()
+        helper.assertTrue(shortLived.isRemoved, "item should despawn at configured despawnTicks=100, age=${shortLived.age}")
+
+        DropStackerConfig.despawnTicks = 12000
+        DropStackerConfig.labelSettingsChanged()
+        val longLived = spawnPile(helper, Vec3(4.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+        (longLived as ItemEntityAccessor).dropstacker_setAge(5999)
+        longLived.tick()
+        helper.assertTrue(longLived.isAlive && !longLived.isRemoved, "item must survive vanilla 6000 when despawnTicks=12000")
+        longLived.discard()
+
+        DropStackerConfig.despawnTicks = 40000
+        val clamped = spawnPile(helper, Vec3(6.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+        helper.assertTrue(
+            dev.suwizx.dropstacker.stack.ItemLifespan.despawnTicks(clamped) == DropStackerConfig.MAX_DESPAWN_TICKS,
+            "despawnTicks above 16-bit short max should clamp to ${DropStackerConfig.MAX_DESPAWN_TICKS}",
+        )
+        clamped.discard()
+        helper.succeed()
+    }
+
+    @GameTest
+    fun reentrantSpawnDuringJoinNeighboursDoesNotLoseItems(helper: GameTestHelper) {
+        val pos = helper.absoluteVec(Vec3(2.5, 2.0, 2.5))
+        spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
+        var spawnedExtra = false
+        val newcomer = object : ItemEntity(helper.level, pos.x + 1.0, pos.y, pos.z, ItemStack(Items.DIAMOND, 10), 0.0, 0.0, 0.0) {
+            override fun onRemoval(reason: RemovalReason) {
+                super.onRemoval(reason)
+                if (!spawnedExtra) {
+                    spawnedExtra = true
+                    helper.level.addFreshEntity(ItemEntity(helper.level, pos.x + 2.0, pos.y, pos.z, ItemStack(Items.DIAMOND, 5), 0.0, 0.0, 0.0))
+                }
+            }
+        }
+        helper.level.addFreshEntity(newcomer)
+
+        val total = aliveItems(helper).sumOf { it.item.count }
+        helper.assertTrue(spawnedExtra, "re-entrant removal hook should have fired during joinNeighbours")
+        helper.assertTrue(total == 115, "expected 115 total diamonds without loss, got $total")
+        aliveItems(helper).forEach { it.discard() }
+        helper.succeed()
+    }
+
+    @GameTest
+    fun reentrantSpawnDuringMergeDoesNotThrowOrLoseItems(helper: GameTestHelper) = withConfig({
+        mergeOnSpawn = false
+    }) {
+        val pos = helper.absoluteVec(Vec3(2.5, 2.0, 2.5))
+        val pile = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
+        var spawnedExtra = false
+        val spawner = object : ItemEntity(helper.level, pos.x + 1.0, pos.y, pos.z, ItemStack(Items.DIAMOND, 10), 0.0, 0.0, 0.0) {
+            override fun onRemoval(reason: RemovalReason) {
+                super.onRemoval(reason)
+                if (!spawnedExtra) {
+                    spawnedExtra = true
+                    helper.level.addFreshEntity(ItemEntity(helper.level, pos.x + 2.0, pos.y, pos.z, ItemStack(Items.DIAMOND, 5), 0.0, 0.0, 0.0))
+                }
+            }
+        }
+        helper.level.addFreshEntity(spawner)
+        spawnPile(helper, Vec3(4.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 20))
+
+        DropStackerConfig.mergeOnSpawn = true
+        StackEngine.absorbNeighbours(pile)
+
+        val total = aliveItems(helper).sumOf { it.item.count }
+        helper.assertTrue(spawnedExtra, "re-entrant removal hook should have fired")
+        helper.assertTrue(total == 135, "expected 135 total diamonds without loss, got $total")
+        aliveItems(helper).forEach { it.discard() }
+        helper.succeed()
+    }
+
+    @GameTest
+    fun itemRulesConcurrentInvalidationStaysConsistent(helper: GameTestHelper) {
+        val prevBlacklist = DropStackerConfig.blacklist
+        val prevWhitelist = DropStackerConfig.whitelist
+        val prevOverrides = DropStackerConfig.overrides
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        var failure: Throwable? = null
+        try {
+            DropStackerConfig.blacklist = listOf("minecraft:cobblestone")
+            DropStackerConfig.whitelist = listOf("minecraft:diamond")
+            DropStackerConfig.overrides = mapOf("minecraft:diamond" to 250)
+            dev.suwizx.dropstacker.config.ItemRules.invalidate()
+
+            val invalidator = Thread {
+                while (running.get()) {
+                    dev.suwizx.dropstacker.config.ItemRules.invalidate()
+                }
+            }
+            invalidator.start()
+            try {
+                val diamond = ItemStack(Items.DIAMOND)
+                val cobble = ItemStack(Items.COBBLESTONE)
+                val dirt = ItemStack(Items.DIRT)
+                repeat(2000) {
+                    if (!dev.suwizx.dropstacker.config.ItemRules.isStackable(diamond)) {
+                        failure = AssertionError("diamond should always be stackable")
+                    }
+                    if (dev.suwizx.dropstacker.config.ItemRules.isStackable(cobble)) {
+                        failure = AssertionError("cobblestone should always be blocked")
+                    }
+                    if (dev.suwizx.dropstacker.config.ItemRules.isStackable(dirt)) {
+                        failure = AssertionError("dirt should always be excluded by whitelist")
+                    }
+                    if (dev.suwizx.dropstacker.config.ItemRules.maxStackSize(diamond) != 250) {
+                        failure = AssertionError("diamond override should always be 250")
+                    }
+                }
+            } finally {
+                running.set(false)
+                invalidator.join(2000)
+            }
+        } finally {
+            DropStackerConfig.blacklist = prevBlacklist
+            DropStackerConfig.whitelist = prevWhitelist
+            DropStackerConfig.overrides = prevOverrides
+            dev.suwizx.dropstacker.config.ItemRules.invalidate()
+        }
+        helper.assertTrue(failure == null, "concurrent invalidation broke ItemRules: $failure")
+        helper.succeed()
+    }
+
+    @GameTest
+    fun configSaveCreatesMissingParentDirAtomically(helper: GameTestHelper) {
+        val prevDir = DropStackerConfig.configDir
+        val tempRoot = java.nio.file.Files.createTempDirectory("dropstacker-cfg-test")
+        val nestedDir = tempRoot.resolve("missing/subdir")
+        try {
+            DropStackerConfig.configDir = nestedDir
+            DropStackerConfig.save()
+            val savedFile = nestedDir.resolve("drop-stacker.json")
+            helper.assertTrue(java.nio.file.Files.exists(savedFile), "save() should create missing parent directories and write drop-stacker.json")
+            val leftovers = java.nio.file.Files.list(nestedDir).use { stream ->
+                stream.filter { it.fileName.toString().endsWith(".tmp") }.count()
+            }
+            helper.assertTrue(leftovers == 0L, "save() must not leave temporary files behind, found $leftovers")
+        } finally {
+            DropStackerConfig.configDir = prevDir
+            tempRoot.toFile().deleteRecursively()
+        }
+        helper.succeed()
+    }
+
+    @GameTest
+    fun backoffWaitsFullIntervalAfterDoubling(helper: GameTestHelper) {
+        val prevScan = DropStackerConfig.scanInterval
+        val prevMaxScan = DropStackerConfig.maxScanInterval
+        val prevMergeOnSpawn = DropStackerConfig.mergeOnSpawn
+        try {
+            DropStackerConfig.scanInterval = 5
+            DropStackerConfig.maxScanInterval = 100
+            DropStackerConfig.mergeOnSpawn = false
+
+            val lonely = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 10))
+            lonely.isNoGravity = true
+            fun tickEntity(entity: ItemEntity) {
+                entity.tickCount++
+                entity.tick()
+            }
+            (lonely as ItemEntityAccessor).dropstacker_resetBackoff()
+            repeat(5) { tickEntity(lonely) }
+            val neighbour = spawnPile(helper, Vec3(3.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 5))
+            neighbour.isNoGravity = true
+
+            repeat(9) { tickEntity(lonely) }
+            val mergedEarly = !neighbour.isAlive
+            tickEntity(lonely)
+            helper.assertTrue(!mergedEarly, "backed-off pile scanned early before waiting its doubled 10-tick backoff")
+            helper.assertTrue(!neighbour.isAlive && lonely.item.count == 15, "backed-off pile should merge at tick 10 of doubled backoff, got ${lonely.item.count}")
+            aliveItems(helper).forEach { it.discard() }
+        } finally {
+            DropStackerConfig.scanInterval = prevScan
+            DropStackerConfig.maxScanInterval = prevMaxScan
+            DropStackerConfig.mergeOnSpawn = prevMergeOnSpawn
+        }
         helper.succeed()
     }
 
@@ -529,6 +1040,20 @@ class DropStackerGameTests {
         helper.succeed()
     }
 
+    @GameTest
+    fun teleportedItemMergesImmediatelyOnArrival(helper: GameTestHelper) {
+        val destination = helper.absoluteVec(Vec3(2.5, 2.0, 2.5))
+        val existing = spawnPile(helper, Vec3(2.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 100))
+        val far = spawnPile(helper, Vec3(14.5, 2.0, 2.5), ItemStack(Items.DIAMOND, 20))
+
+        far.teleport(TeleportTransition(helper.level, destination, Vec3.ZERO, 0f, 0f, TeleportTransition.DO_NOTHING))
+
+        helper.assertTrue(existing.isAlive && existing.item.count == 120, "teleported item should merge immediately on arrival, got ${existing.item.count}")
+        helper.assertTrue(aliveItems(helper).size == 1, "expected 1 merged pile after teleport, got ${aliveItems(helper).size}")
+        aliveItems(helper).forEach { it.discard() }
+        helper.succeed()
+    }
+
     private fun pile(helper: GameTestHelper, count: Int): ItemEntity {
         val pos = helper.absoluteVec(Vec3(1.5, 2.0, 1.5))
         return ItemEntity(helper.level, pos.x, pos.y, pos.z, ItemStack(Items.DIAMOND, count))
@@ -565,6 +1090,8 @@ class DropStackerGameTests {
         val before = listOf(
             DropStackerConfig.labelMode, DropStackerConfig.labelFormat, DropStackerConfig.timerFormat,
             DropStackerConfig.labelThroughWalls, DropStackerConfig.showDespawnTimer,
+            DropStackerConfig.mergeOnSpawn, DropStackerConfig.ageInheritance, DropStackerConfig.maxStackSize,
+            DropStackerConfig.enabled, DropStackerConfig.despawnTicks,
         )
         try {
             DropStackerConfig.change()
@@ -576,6 +1103,11 @@ class DropStackerGameTests {
             DropStackerConfig.timerFormat = before[2] as String
             DropStackerConfig.labelThroughWalls = before[3] as Boolean
             DropStackerConfig.showDespawnTimer = before[4] as Boolean
+            DropStackerConfig.mergeOnSpawn = before[5] as Boolean
+            DropStackerConfig.ageInheritance = before[6] as AgeInheritance
+            DropStackerConfig.maxStackSize = before[7] as Int
+            DropStackerConfig.enabled = before[8] as Boolean
+            DropStackerConfig.despawnTicks = before[9] as Int
             DropStackerConfig.labelSettingsChanged()
         }
     }
@@ -601,6 +1133,10 @@ class DropStackerGameTests {
         /** `Mob.pickUpItem` is protected; names are unobfuscated in 26.x, so plain reflection works. */
         val PICK_UP_ITEM = Mob::class.java
             .getDeclaredMethod("pickUpItem", ServerLevel::class.java, ItemEntity::class.java)
+            .apply { isAccessible = true }
+
+        val TRY_TO_MERGE = ItemEntity::class.java
+            .getDeclaredMethod("tryToMerge", ItemEntity::class.java)
             .apply { isAccessible = true }
     }
 }

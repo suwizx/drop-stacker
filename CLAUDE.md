@@ -14,9 +14,6 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # Run the Minecraft server with the mod loaded
 ./gradlew runServer
 
-# Run data generation
-./gradlew runDatagen
-
 # Generate Minecraft sources for IDE navigation
 ./gradlew genSources
 
@@ -35,25 +32,26 @@ This is a Fabric and NeoForge mod for Minecraft 26.4 written in Kotlin that auto
 
 **Key files:**
 - `stack/StackEngine.kt` — all merge logic; the only place that scans for neighbours
-- `stack/StackLabel.kt` — builds the name tag from `labelFormat`/`timerFormat` (`{placeholders}` and `&` codes; the default renders `[×count | m:ss]`), plus the `labelKey` change-detection scalar
-- `stack/LabelVisibility.kt` — adds the "discrete" flag to entity data *sent to clients* when `labelThroughWalls` is off; applied by `ServerEntityMixin` to both the pairing and the update packet
-- `mixin/ItemEntityMixin.kt` — tick scan, label refresh, and the `isMergable`/`tryToMerge`/`mergeWithNeighbours` overrides
+- `stack/ItemLifespan.kt` — resolves effective `despawnTicks` (clamped to `Short.MAX_VALUE - 1`), honouring NeoForge per-entity `lifespan` when the config uses the vanilla 6000-tick default
+- `stack/StackLabel.kt` — compiles `labelFormat`/`timerFormat` into token arrays (`{placeholders}` and `&` codes; the default renders `[×count | m:ss]`), plus the `labelKey` change-detection scalar
+- `stack/LabelVisibility.kt` — applies or clears the "discrete" flag on entity data *sent to clients* for Drop Stacker labels when `labelThroughWalls` is off; applied by `ServerEntityMixin` to pairing and update packets
+- `mixin/ItemEntityMixin.kt` — tick scan, label refresh, despawn enforcement, post-portal merge, and the `isMergable`/`tryToMerge`/`mergeWithNeighbours` overrides
 - `mixin/ServerLevelMixin.kt` — instant merge-on-spawn
-- `mixin/EntityMixin.kt`, `HandPickupMixin.kt`, `HopperBlockEntityMixin.java`, `SimpleContainerMixin.kt` — make every pickup path see one vanilla-sized stack of a pile at a time (see the pickup invariant). The hopper mixin is Java because its target is static
+- `mixin/EntityMixin.kt`, `HandPickupMixin.kt`, `MobPickupMixin.kt`, `HopperBlockEntityMixin.java`, `SimpleContainerMixin.kt` — make every pickup path see one vanilla-sized stack of a pile at a time (see the pickup invariant). The hopper mixin is Java because its target is static
 - `mixin/ServerEntityMixin.java`, `EntityAccessor.java` — the discrete-flag hook and its static accessor (Java for the same reasons: a static accessor, and a Kotlin `@Shadow` of a final field would need an initializer)
 - `accessor/ItemEntityAccessor.kt` — plain Kotlin interface (not `@Accessor`) mixed into `ItemEntity`, exposing private `age`/`pickupDelay` and the mod's per-entity state
-- `config/DropStackerConfig.kt` — GSON-backed config, with migration from the 1.0.x `scanRadiusX/Y/Z` keys
-- `config/ItemRules.kt` — resolves blacklist/whitelist/overrides from strings to `Item` refs and `TagKey`s once, so the scan predicate allocates nothing
+- `config/DropStackerConfig.kt` — GSON-backed config with atomic temp-file saves and migration from the 1.0.x `scanRadiusX/Y/Z` keys
+- `config/ItemRules.kt` — resolves blacklist/whitelist/overrides into an immutable volatile FastUtil snapshot once, so the scan predicate allocates nothing
 - `command/DropStackerCommand.kt` — `/dropstacker`. Since 26.4, arguments must be the `net.minecraft.commands.arguments` types (`IntegerArgument`, `DoubleArgument`) and `requires` must use `Commands.hasPermission(CommandPermissionLevels...)`: Brigadier's own argument types still compile but crash when a world loads
 - `DropStacker.kt` — Fabric entrypoint; sets the config dir, loads config, registers the command, invalidates `ItemRules` on datapack reload. The only file in `src/main` allowed to import Fabric classes
-- `neoforge/src/main/.../neoforge/DropStackerNeoForge.kt` — the NeoForge entrypoint doing the same through NeoForge events (`TagsUpdatedEvent` is the reload hook)
+- `neoforge/src/main/.../neoforge/DropStackerNeoForge.kt` — the NeoForge entrypoint doing the same through NeoForge events (`TagsUpdatedEvent.ServerDataLoad`, `ItemExpireEvent`, and `ItemLifespan.entityLifespan`)
 
 **Performance invariants** (these are the reasons the code looks the way it does — don't undo them):
-- Scans stagger by `(tickCount + entity.id)`, never bare `tickCount`, or every drop from one mob scans on the same tick.
-- Never call `BuiltInRegistries.ITEM.getKey(...).toString()` in the scan predicate; use the resolved `ItemRules` sets.
-- Use the `Level.getEntities(test, box, predicate, outList, limit)` overload with the shared scratch list — the `getEntitiesOfClass` variant allocates a fresh `ArrayList` of every match.
+- Scans stagger initial offsets by `entity.id` and schedule exact `dropstackerNextScanTick` deadlines, never bare `tickCount`, or every drop from one mob scans on the same tick.
+- Never call `BuiltInRegistries.ITEM.getKey(...).toString()` in the scan predicate; use the resolved `ItemRules` snapshot.
+- Use the `Level.getEntities(test, box, predicate, outList, limit)` overload with `StackEngine.withScratch` — the `getEntitiesOfClass` variant allocates a fresh `ArrayList` of every match, while `withScratch` reuses one list on the normal path and allocates a local list only on re-entrant entry.
 - Merging must produce a **new** `ItemStack` and go through `setItem`. `SynchedEntityData.set` compares by equality, so mutating the tracked stack's count in place never syncs to clients. The one deliberate exception is `StackEngine.withVanillaSizedPile`, which lowers the count in place and restores it in a `finally` before the tick ends, so clients never see the temporary value and a pickup that takes nothing sends no packet.
-- The receiver of a merge is the **biggest** pile in range, not whichever entity scans first, or a single item pulls a whole pile over to itself. Thrown items (those with a thrower) only merge once on the ground or in water, and drops only merge when their `target` is equal.
+- During periodic scans, the surviving entity is the **biggest** pile in range to avoid entity churn. After merging, the surviving pile moves to the position, velocity, and ground state of the newest item that participated in the merge (lowest `age`, then highest entity `id` on a tie, or the newly spawned drop on merge-on-spawn). Thrown items (those with a thrower) only merge once on the ground or in water, and drops only merge when their `target` is equal.
 - Rebuild the label only when `StackLabel.labelKey` changes; each rebuild is a component tree plus a packet to every tracking player.
 
 **Persistence invariant:** vanilla's disk codec for `ItemStack` only accepts counts 1–99, so `ItemEntityMixin` saves piles above 99 as a capped `Item` plus the true count under `DropStackerCount` (`StackEngine.SAVED_COUNT_KEY`), and restores it on load. Without those hooks, any pile over 99 is deleted on the next load. The network codec has no cap, so this stays server-side only. Don't remove or rename the key.
@@ -62,7 +60,7 @@ The mod's own label is saved as the entity's custom name, so `ItemEntityMixin` a
 
 **Pickup invariant:** vanilla never sees a ground stack above `maxStackSize`, and several pickup paths break on one: hoppers and `SimpleContainer` (villagers, allays, piglins) trim it to the slot limit and delete the rest, dolphins/pandas/raiders hold it in a hand slot that cannot be saved above 99, and Ledger serialises pickups with the vanilla codec (1–99). So every pickup, players included, goes through `StackEngine.withVanillaSizedPile`, which shows one stack, keeps the entity alive via `EntityMixin` while it is "collecting", and puts the rest back. While it is collecting, the pile's count is the stack shown to the pickup, so `isMergeable` keeps it out of every merge: code that runs inside a pickup (advancement rewards, other mods' listeners) can spawn a drop that would otherwise join it and be overwritten. Don't pass a whole oversized pile to vanilla code.
 
-**Source sets:** The project uses Fabric Loom's split environment feature. `src/main` is common/server-side; `src/client` is client-only and currently empty. Mixins are declared separately in `drop-stacker.mixins.json` (server) and `drop-stacker.client.mixins.json` (client).
+**Source sets:** The project uses a single `src/main` common/server-side source set with no client source set. All mixins are declared in `drop-stacker.mixins.json`.
 
 **NeoForge:** one jar per loader from one Gradle build. The `neoforge/` subproject (ModDevGradle) compiles the root's `src/main` in place, leaving out `DropStacker.kt` and `fabric.mod.json`, so shared code must stay loader-neutral (vanilla plus mixins). The NeoForge mod ID is `drop_stacker`, because NeoForge mod IDs can't contain `-`. Fabric's stays `drop-stacker`, and so does the asset namespace. No KotlinForForge build accepts 26.4, so the NeoForge jar bundles kotlin-stdlib with jarJar. Its version is read from `fabric_kotlin_version`, so bump them together. Shared code is compiled against NeoForge's patched game too, so a NeoForge signature change fails the build.
 

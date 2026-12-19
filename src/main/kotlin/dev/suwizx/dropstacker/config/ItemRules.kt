@@ -1,5 +1,7 @@
 package dev.suwizx.dropstacker.config
 
+import it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap
+import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.core.registries.Registries
 import net.minecraft.resources.Identifier
@@ -24,55 +26,58 @@ import org.slf4j.LoggerFactory
 object ItemRules {
     private val logger = LoggerFactory.getLogger("drop-stacker-rules")
 
-    private var resolved = false
+    private class Snapshot(
+        val blockedItems: ReferenceOpenHashSet<Item>,
+        val blockedTags: List<TagKey<Item>>,
+        val allowedItems: ReferenceOpenHashSet<Item>,
+        val allowedTags: List<TagKey<Item>>,
+        val whitelistActive: Boolean,
+        val itemOverrides: Reference2IntOpenHashMap<Item>,
+        val tagOverrides: List<Pair<TagKey<Item>, Int>>,
+    )
 
-    private var blockedItems: Set<Item> = emptySet()
-    private var blockedTags: List<TagKey<Item>> = emptyList()
-
-    private var allowedItems: Set<Item> = emptySet()
-    private var allowedTags: List<TagKey<Item>> = emptyList()
-    private var whitelistActive = false
-
-    private var itemOverrides: Map<Item, Int> = emptyMap()
-    private var tagOverrides: List<Pair<TagKey<Item>, Int>> = emptyList()
+    @Volatile
+    private var current: Snapshot? = null
 
     /** Marks the resolved view stale; the next query rebuilds it. */
     fun invalidate() {
-        resolved = false
+        current = null
     }
 
-    private fun ensureResolved() {
-        if (resolved) return
-        resolved = true
+    private fun snapshot(): Snapshot = current ?: resolve().also { current = it }
 
-        val blockedI = HashSet<Item>()
+    private fun resolve(): Snapshot {
+        val blockedI = ReferenceOpenHashSet<Item>()
         val blockedT = ArrayList<TagKey<Item>>()
         parseInto(DropStackerConfig.blacklist, blockedI, blockedT)
-        blockedItems = blockedI
-        blockedTags = blockedT
 
-        val allowedI = HashSet<Item>()
+        val allowedI = ReferenceOpenHashSet<Item>()
         val allowedT = ArrayList<TagKey<Item>>()
         parseInto(DropStackerConfig.whitelist, allowedI, allowedT)
-        allowedItems = allowedI
-        allowedTags = allowedT
-        whitelistActive = allowedI.isNotEmpty() || allowedT.isNotEmpty()
 
-        val overrideItems = HashMap<Item, Int>()
+        val overrideItems = Reference2IntOpenHashMap<Item>().apply { defaultReturnValue(-1) }
         val overrideTags = ArrayList<Pair<TagKey<Item>, Int>>()
         for ((key, limit) in DropStackerConfig.overrides) {
             if (limit < 1) {
                 logger.warn("Ignoring override '{}': limit must be at least 1 (was {})", key, limit)
                 continue
             }
-            val items = HashSet<Item>()
+            val items = ReferenceOpenHashSet<Item>()
             val tags = ArrayList<TagKey<Item>>()
             parseInto(listOf(key), items, tags)
-            items.forEach { overrideItems[it] = limit }
+            items.forEach { overrideItems.put(it, limit) }
             tags.forEach { overrideTags += it to limit }
         }
-        itemOverrides = overrideItems
-        tagOverrides = overrideTags
+
+        return Snapshot(
+            blockedItems = blockedI,
+            blockedTags = blockedT,
+            allowedItems = allowedI,
+            allowedTags = allowedT,
+            whitelistActive = allowedI.isNotEmpty() || allowedT.isNotEmpty(),
+            itemOverrides = overrideItems,
+            tagOverrides = overrideTags,
+        )
     }
 
     private fun parseInto(entries: List<String>, items: MutableSet<Item>, tags: MutableList<TagKey<Item>>) {
@@ -105,25 +110,27 @@ object ItemRules {
 
     /** True when [stack] is allowed to take part in stacking at all. */
     fun isStackable(stack: ItemStack): Boolean {
-        ensureResolved()
+        val rules = snapshot()
+        val item = stack.item
 
-        if (blockedItems.isNotEmpty() && stack.item in blockedItems) return false
-        if (blockedTags.isNotEmpty() && blockedTags.any { stack.typeHolder().`is`(it) }) return false
+        if (rules.blockedItems.isNotEmpty() && rules.blockedItems.contains(item)) return false
+        if (rules.blockedTags.isNotEmpty() && rules.blockedTags.any { stack.typeHolder().`is`(it) }) return false
 
-        if (!whitelistActive) return true
-        if (allowedItems.isNotEmpty() && stack.item in allowedItems) return true
-        return allowedTags.isNotEmpty() && allowedTags.any { stack.typeHolder().`is`(it) }
+        if (!rules.whitelistActive) return true
+        if (rules.allowedItems.isNotEmpty() && rules.allowedItems.contains(item)) return true
+        return rules.allowedTags.isNotEmpty() && rules.allowedTags.any { stack.typeHolder().`is`(it) }
     }
 
     /** The maximum count [stack] may be stacked to, honouring per-item overrides. */
     fun maxStackSize(stack: ItemStack): Int {
-        ensureResolved()
+        val rules = snapshot()
 
-        if (itemOverrides.isNotEmpty()) {
-            itemOverrides[stack.item]?.let { return it }
+        if (rules.itemOverrides.isNotEmpty()) {
+            val override = rules.itemOverrides.getInt(stack.item)
+            if (override > 0) return override
         }
-        if (tagOverrides.isNotEmpty()) {
-            for ((tag, limit) in tagOverrides) {
+        if (rules.tagOverrides.isNotEmpty()) {
+            for ((tag, limit) in rules.tagOverrides) {
                 if (stack.typeHolder().`is`(tag)) return limit
             }
         }

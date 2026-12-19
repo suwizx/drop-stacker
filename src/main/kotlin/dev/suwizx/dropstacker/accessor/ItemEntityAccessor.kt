@@ -34,6 +34,8 @@ interface ItemEntityAccessor {
     /** Set when a pickup called `discard()` during collecting: it took everything it was shown. */
     var dropstacker_discardedWhileCollecting: Boolean
 
+    var dropstacker_sentDiscrete: Boolean
+
     /** Sets vanilla's private `target` and `thrower`. */
     fun dropstacker_setOwnership(target: UUID?, thrower: EntityReference<Entity>?)
 

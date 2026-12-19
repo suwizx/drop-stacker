@@ -16,7 +16,7 @@ A Fabric mod for Minecraft that automatically stacks dropped item entities on th
 - **Exact Matches Only:** Only items with identical components merge — the same enchantments, durability, name, contents and so on. Two differently enchanted swords stay two entities.
 - **Safe Pickups:** Players, hoppers, hopper minecarts and mobs collect a pile one vanilla stack at a time. Nothing is trimmed away by a slot limit, and logging mods such as Ledger can record every pickup and drop (their item codec only accepts counts up to 99).
 - **Respects Named Items:** An item entity with its own custom name is never relabelled or silently absorbed into another pile.
-- **Vanilla Parity:** Merging honours vanilla's infinite-lifetime, near-despawn, and infinite-pickup-delay guards, keeps the longest pickup delay so merging can't shorten it, only merges drops reserved for the same player, and merges into the larger pile so a pile never jumps to a single item.
+- **Vanilla Parity:** Merging honours vanilla's infinite-lifetime, near-despawn, and infinite-pickup-delay guards, keeps the longest pickup delay so merging cannot shorten it, and only merges drops reserved for the same player. When items merge, the surviving pile moves to the position of the newest item in the merge.
 - **Server-Side Only:** All logic runs on the server. Vanilla clients see counts and timers with no mod installed.
 
 ## Requirements

@@ -8,6 +8,7 @@
 		"HandPickupMixin",
 		"HopperBlockEntityMixin",
 		"ItemEntityMixin",
+		"MobPickupMixin",
 		"ServerEntityMixin",
 		"ServerLevelMixin",
 		"SimpleContainerMixin"
@@ -17,6 +18,5 @@
 	},
 	"overwrites": {
 		"requireAnnotations": true
-	},
-	"refmap": "drop-stacker.refmap.json"
+	}
 }
